@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\sriva\\Desktop\\Me\\gpt automation\\.venv\\Scripts\\python.exe\" \"C:\\Users\\sriva\\Desktop\\Me\\gpt automation\\stop_hook.py\"",
+            "timeout": 330,
+            "statusMessage": "Relaying to ChatGPT..."
+          }
+        ]
+      }
+    ]
+  }
+}
