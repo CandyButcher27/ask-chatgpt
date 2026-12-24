@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,6 +23,8 @@ CHROME_PATHS = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 )
+# Chrome exits when its last tab closes, so this tab stays open between runs.
+KEEP_ALIVE = "data:text/html,<title>GPT%20bridge</title><h2>GPT%20bridge:%20keep%20this%20tab%20open</h2>"
 DOWNLOADS = HERE / "downloads"
 LOCKS = HERE / "locks"
 PINS = HERE / "pins"
@@ -58,6 +61,7 @@ PROVIDERS = {
         "file_input": 'input[type="file"][aria-label="Attach files"]',
         "copy": 'button[aria-label="Copy"]',
         "user": 'button[aria-label="Copy message"]',
+        "think": 'button[aria-pressed]:has-text("Think")',
     },
     "gemini": {
         "new_chat": "https://gemini.google.com/app",
@@ -75,6 +79,7 @@ PROVIDERS = {
         "file_input": None,
         "copy": None,
         "user": None,
+        "think": None,
     },
 }
 
@@ -226,7 +231,7 @@ def ensure_chrome():
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
-            "about:blank",
+            KEEP_ALIVE,
         ],
         creationflags=subprocess.DETACHED_PROCESS,
     )
@@ -293,9 +298,12 @@ def clean_tabs():
             drop_lock(target_id)
 
     pages = open_pages()
-    # Chrome exits when its last tab closes, so one blank tab always stays open.
-    if not any(t["url"] == "about:blank" for t in pages):
-        cdp("/json/new?about:blank", "PUT")
+    idle = [t for t in pages if not (LOCKS / f"tab-{t['id']}.lock").exists()]
+    blank = [t for t in idle if t["url"] == "about:blank"]
+    if len(blank) == len(idle):
+        cdp("/json/new?" + urllib.parse.quote(KEEP_ALIVE), "PUT")
+    for t in blank:
+        close_target(t["id"])
     if pages:
         # Playwright attaches to every tab on connect, so one frozen tab blocks every run.
         with ThreadPoolExecutor(len(pages)) as pool:
@@ -309,20 +317,22 @@ def clean_tabs():
 
 
 class Tab:
-    def __init__(self, playwright):
+    def __init__(self, playwright, url):
         self.playwright = playwright
         self.id = self.owner = None
-        self.open()
+        self.open(url)
 
-    def open(self):
+    def open(self, url):
         startup = wait_lock("browser")
         try:
             self.launched = ensure_chrome()
             clean_tabs()
             browser = self.playwright.chromium.connect_over_cdp(CDP_URL, timeout=60000)
-            self.page = browser.contexts[0].new_page()
-            session = self.page.context.new_cdp_session(self.page)
-            self.id = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            session = browser.new_browser_cdp_session()
+            with browser.contexts[0].expect_page(timeout=LOAD_TIMEOUT * 1000) as opened:
+                # new_page() would show a blank tab and pull Chrome to the front.
+                self.id = session.send("Target.createTarget", {"url": url, "background": True})["targetId"]
+            self.page = opened.value
             self.owner = wait_lock(f"tab-{self.id}")
         finally:
             startup.close()
@@ -350,7 +360,6 @@ def as_markdown(page, cfg, text):
 
 def load(tab, cfg, url):
     page = tab.page
-    page.goto(url, wait_until="commit", timeout=LOAD_TIMEOUT * 1000)
     try:
         page.wait_for_selector(cfg["composer"], timeout=LOAD_TIMEOUT * 1000)
     except PlaywrightError:
@@ -473,7 +482,18 @@ def save_media(page, cfg):
     return saved
 
 
-def prepare(page, cfg, text, files, tool, drive):
+def turn_on_thinking(page, cfg):
+    if not cfg["think"]:
+        raise BridgeError("--think is only supported for ChatGPT")
+    button = page.locator(cfg["think"]).first
+    if button.get_attribute("aria-pressed", timeout=15000) != "true":
+        button.click(timeout=10000)
+        page.locator(cfg["think"] + '[aria-pressed="true"]').first.wait_for(timeout=10000)
+
+
+def prepare(page, cfg, text, files, tool, drive, think):
+    if think:
+        turn_on_thinking(page, cfg)
     if tool:
         pick_tool(page, cfg, tool)
     if files:
@@ -513,7 +533,7 @@ def wait_reply(tab, cfg, baseline, timeout):
                 raise BridgeError(f"lost the tab after sending ({e.message.splitlines()[0]}); chat: {url}") from None
             print(f"tab lost after sending, reopening {url}", file=sys.stderr)
             tab.close()
-            tab.open()
+            tab.open(url)
             try:
                 load(tab, cfg, url)
             except (PlaywrightError, BridgeError):
@@ -542,7 +562,7 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False):
     cfg = PROVIDERS[provider]
     for f in files:
         if not Path(f).is_file():
@@ -561,9 +581,9 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
             try:
                 for attempt in range(1, ATTEMPTS + 1):
                     try:
-                        tab = Tab(p)
+                        tab = Tab(p, url)
                         load(tab, cfg, url)
-                        baseline = None if read else prepare(tab.page, cfg, text, files, tool, drive)
+                        baseline = None if read else prepare(tab.page, cfg, text, files, tool, drive, think)
                         break
                     except (PlaywrightError, BridgeError) as e:
                         if tab:
@@ -597,7 +617,7 @@ def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4
     feed = iter(rounds)
     opened = []
     tab = SimpleNamespace(
-        id="t", page=SimpleNamespace(url=url), close=lambda: None, open=lambda: opened.append(1)
+        id="t", page=SimpleNamespace(url=url), close=lambda: None, open=lambda url: opened.append(1)
     )
 
     def fake_snapshot(page, cfg):
@@ -683,13 +703,22 @@ if __name__ == "__main__":
     if read:
         args.remove("--read")
 
+    think = "--think" in args
+    if think:
+        args.remove("--think")
+
     prompt = "" if read else " ".join(args).strip() or sys.stdin.read().strip()
     if not prompt and not read:
-        print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] <text>\n       gpt_bridge.py --read [--target <url|chatid>]")
+        print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>\n       gpt_bridge.py --read [--target <url|chatid>]")
         sys.exit(1)
     images = []
     try:
-        print(ask(prompt, target=target, provider=provider, files=files, tool=tool, images=images, drive=drive, read=read))
+        print(
+            ask(
+                prompt, target=target, provider=provider, files=files, tool=tool,
+                images=images, drive=drive, read=read, think=think,
+            )
+        )
     except (PlaywrightError, BridgeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)

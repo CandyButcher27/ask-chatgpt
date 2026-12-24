@@ -14,7 +14,8 @@ param(
     [string[]]$File,
     [string[]]$Drive,
     [string]$Tool,
-    [switch]$Read
+    [switch]$Read,
+    [switch]$Think
 )
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -40,6 +41,7 @@ foreach ($f in $File) { $nav += @("--file", $f) }
 foreach ($d in $Drive) { $nav += @("--drive", $d) }
 if ($Tool) { $nav += @("--tool", $Tool) }
 if ($New) { $nav += "--new" }
+if ($Think -and $Text) { $nav += "--think" }
 if ($Project) { $nav += @("--target", $Project) }
 
 if ($Read) { & $py $bridge @nav --read }
