@@ -91,7 +91,7 @@ def main():
     from gpt_bridge import ask
 
     origin = gw.getActiveWindow()
-    reply = ask(text)
+    reply = ask(text, timeout=240)
     LOG.write_text(reply, encoding="utf-8")
 
     if os.environ.get("GPT_BRIDGE_AUTOCONTINUE") == "1":

@@ -1,36 +1,53 @@
+import json
+import msvcrt
+import os
 import re
+import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).parent
-CDP_URL = "http://127.0.0.1:9222"
+CDP_PORT = 9222
+CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
 PROFILE = HERE / "chrome-cdp-profile"
 CHROME_PATHS = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 )
 DOWNLOADS = HERE / "downloads"
+LOCKS = HERE / "locks"
+PINS = HERE / "pins"
 SETTLE_ROUNDS = 3
 SETTLE_INTERVAL = 1.5
-REPLY_TIMEOUT = 300
+REPLY_TIMEOUT = 600
 TOOL_TIMEOUT = 600
 RESEARCH_TIMEOUT = 3600
 COLD_START_WAIT = 6
+# A loaded machine needs 30-75 s to show the ChatGPT composer.
+LOAD_TIMEOUT = 90
+PROBE_TIMEOUT = 20
+QUEUE_TIMEOUT = 300
+ATTEMPTS = 3
+# ChatGPT shows this button inside a reply it has not managed to render yet.
+RENDER_STALLED = "Reload response"
+STALLED_ROUNDS = 15
 
 PROVIDERS = {
     "gpt": {
-        "hosts": ("chatgpt.com", "chat.openai.com"),
         "new_chat": "https://chatgpt.com/",
         "chat_marker": "/c/",
         "target_file": HERE / "target.txt",
         "composer": '#prompt-textarea, div.ProseMirror[contenteditable="true"]',
         "send": '[data-testid="send-button"], button[aria-label="Send"]',
-        "stop": '[data-testid="stop-button"]',
+        "stop": '[data-testid="stop-button"], button[aria-label^="Stop"]',
         "done": None,
         "confirm": None,
         "assistant": '[data-dil-message-id], [data-message-author-role="assistant"]',
@@ -39,7 +56,6 @@ PROVIDERS = {
         "tools_button": None,
     },
     "gemini": {
-        "hosts": ("gemini.google.com",),
         "new_chat": "https://gemini.google.com/app",
         "chat_marker": "/app/",
         "target_file": HERE / "target_gemini.txt",
@@ -54,23 +70,57 @@ PROVIDERS = {
         "tools_button": 'button[aria-label="Upload & tools"]',
     },
 }
-NEW_CHAT = PROVIDERS["gpt"]["new_chat"]
+
+SNAPSHOT_JS = """cfg => {
+    const turns = document.querySelectorAll(cfg.assistant);
+    const last = turns[turns.length - 1];
+    if (!last) return {id: null, text: "", busy: true};
+    const body = cfg.text ? last.querySelector(cfg.text) : last;
+    const media = cfg.media_download ? last.querySelectorAll(cfg.media_download).length : 0;
+    let text = body ? body.innerText.trim() : "";
+    if (media) text = `${text}\\n[${media} file(s)]`.trim();
+    return {
+        id: last.dataset.dilMessageId || last.dataset.messageId || String(turns.length),
+        text,
+        busy: cfg.done ? !last.querySelector(cfg.done) : !!document.querySelector(cfg.stop),
+    };
+}"""
 
 
-def settled(history, baseline=None):
-    if len(history) < SETTLE_ROUNDS:
-        return False
+class BridgeError(RuntimeError):
+    pass
+
+
+class ChatMissing(BridgeError):
+    pass
+
+
+def try_lock(name):
+    LOCKS.mkdir(exist_ok=True)
+    f = open(LOCKS / f"{name}.lock", "a+b")
+    f.seek(0)
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
+def wait_lock(name, timeout=QUEUE_TIMEOUT):
+    deadline = time.time() + timeout
+    while True:
+        f = try_lock(name)
+        if f:
+            return f
+        if time.time() > deadline:
+            raise BridgeError(f"another bridge run held '{name}' for over {timeout}s")
+        time.sleep(0.5)
+
+
+def settled(history):
     tail = history[-SETTLE_ROUNDS:]
-    if not tail[0] or tail[0] == baseline:
-        return False
-    return all(x == tail[0] for x in tail)
-
-
-def pick_page(context_pages, hosts):
-    for page in context_pages:
-        if any(host in (page.url or "") for host in hosts):
-            return page
-    return None
+    return len(tail) == SETTLE_ROUNDS and bool(tail[0]) and all(x == tail[0] for x in tail)
 
 
 def normalize_target(value, provider="gpt"):
@@ -86,75 +136,212 @@ def normalize_target(value, provider="gpt"):
     return f"https://chatgpt.com/c/{value}"
 
 
+def pin_file(provider):
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if session:
+        return PINS / f"{provider}-{session}.txt"
+    return PROVIDERS[provider]["target_file"]
+
+
+def is_chat(url, cfg):
+    # ChatGPT shows a temporary /c/local-chatgpt... URL until the server assigns the real one.
+    return cfg["chat_marker"] in url and "/c/local-" not in url
+
+
 def pinned(provider="gpt"):
-    f = PROVIDERS[provider]["target_file"]
+    f = pin_file(provider)
     if f.exists():
         return f.read_text(encoding="utf-8").strip() or None
     return None
 
 
 def pin(url, provider="gpt"):
-    cfg = PROVIDERS[provider]
-    if url and cfg["chat_marker"] in url:
-        cfg["target_file"].write_text(url, encoding="utf-8")
+    if is_chat(url, PROVIDERS[provider]):
+        PINS.mkdir(exist_ok=True)
+        for f in {pin_file(provider), PROVIDERS[provider]["target_file"]}:
+            f.write_text(url, encoding="utf-8")
+
+
+def cdp(path, method="GET"):
+    request = urllib.request.Request(CDP_URL + path, method=method)
+    with urllib.request.urlopen(request, timeout=10) as r:
+        return r.read().decode("utf-8")
 
 
 def cdp_up():
     try:
-        urllib.request.urlopen(CDP_URL + "/json/version", timeout=2)
+        cdp("/json/version")
         return True
     except OSError:
         return False
 
 
-def ensure_chrome(start_url):
+def ensure_chrome():
     if cdp_up():
         return False
     chrome = next((c for c in CHROME_PATHS if Path(c).exists()), None)
     if chrome is None:
-        raise RuntimeError("Chrome not found; start it with start-chrome-cdp.bat")
+        raise BridgeError("Chrome not found; start it with start-chrome-cdp.bat")
     subprocess.Popen(
-        [chrome, "--remote-debugging-port=9222", f"--user-data-dir={PROFILE}", start_url],
+        [
+            chrome,
+            f"--remote-debugging-port={CDP_PORT}",
+            f"--user-data-dir={PROFILE}",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-background-timer-throttling",
+            "about:blank",
+        ],
         creationflags=subprocess.DETACHED_PROCESS,
     )
-    deadline = time.time() + 30
+    deadline = time.time() + LOAD_TIMEOUT
     while time.time() < deadline:
         if cdp_up():
             return True
         time.sleep(0.5)
-    raise RuntimeError("CDP Chrome did not come up on 127.0.0.1:9222")
+    raise BridgeError(f"CDP Chrome did not come up on 127.0.0.1:{CDP_PORT}")
+
+
+def close_target(target_id):
+    try:
+        cdp(f"/json/close/{target_id}")
+    except OSError:
+        pass
+
+
+def responds(target_id):
+    # Raw socket on purpose: Playwright calls on a frozen renderer can block forever.
+    payload = b'{"id":1,"method":"Runtime.evaluate","params":{"expression":"1"}}'
+    try:
+        with socket.create_connection(("127.0.0.1", CDP_PORT), timeout=PROBE_TIMEOUT) as s:
+            s.sendall(
+                f"GET /devtools/page/{target_id} HTTP/1.1\r\nHost: 127.0.0.1:{CDP_PORT}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n".encode()
+            )
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    return False
+                buf += chunk
+            s.sendall(bytes([0x81, 0x80 | len(payload)]) + bytes(4) + payload)
+            while b'"id":1' not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    return False
+                buf += chunk
+            return True
+    except OSError:
+        return False
+
+
+def drop_lock(target_id):
+    try:
+        (LOCKS / f"tab-{target_id}.lock").unlink(missing_ok=True)
+    except PermissionError:
+        pass  # another run is checking it and removes it itself
+
+
+def open_pages():
+    return [t for t in json.loads(cdp("/json/list")) if t["type"] == "page"]
+
+
+def clean_tabs():
+    for f in LOCKS.glob("tab-*.lock"):
+        held = try_lock(f.stem)
+        if held:
+            target_id = f.stem.removeprefix("tab-")
+            close_target(target_id)
+            held.close()
+            drop_lock(target_id)
+
+    pages = open_pages()
+    # Chrome exits when its last tab closes, so one blank tab always stays open.
+    if not any(t["url"] == "about:blank" for t in pages):
+        cdp("/json/new?about:blank", "PUT")
+    if pages:
+        # Playwright attaches to every tab on connect, so one frozen tab blocks every run.
+        with ThreadPoolExecutor(len(pages)) as pool:
+            alive = list(pool.map(lambda t: responds(t["id"]), pages))
+        if not all(alive):
+            still_open = {t["id"] for t in open_pages()}
+            for t, ok in zip(pages, alive):
+                if not ok and t["id"] in still_open:
+                    print(f"closing frozen tab {t['url']}", file=sys.stderr)
+                    close_target(t["id"])
+
+
+class Tab:
+    def __init__(self, playwright):
+        self.playwright = playwright
+        self.id = self.owner = None
+        self.open()
+
+    def open(self):
+        startup = wait_lock("browser")
+        try:
+            self.launched = ensure_chrome()
+            clean_tabs()
+            browser = self.playwright.chromium.connect_over_cdp(CDP_URL, timeout=60000)
+            self.page = browser.contexts[0].new_page()
+            session = self.page.context.new_cdp_session(self.page)
+            self.id = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            self.owner = wait_lock(f"tab-{self.id}")
+        finally:
+            startup.close()
+
+    def close(self):
+        if self.owner:
+            close_target(self.id)
+            self.owner.close()
+            self.owner = None
+            drop_lock(self.id)
+
+
+def snapshot(page, cfg):
+    return page.evaluate(SNAPSHOT_JS, {k: cfg[k] for k in ("assistant", "text", "media_download", "done", "stop")})
+
+
+def load(tab, cfg, url):
+    page = tab.page
+    page.goto(url, wait_until="commit", timeout=LOAD_TIMEOUT * 1000)
+    try:
+        page.wait_for_selector(cfg["composer"], timeout=LOAD_TIMEOUT * 1000)
+    except PlaywrightError:
+        seen = " ".join(page.locator("body").inner_text(timeout=5000).split())[:300]
+        raise BridgeError(f"no message box at {page.url}; page shows: {seen!r}") from None
+    if is_chat(url, cfg):
+        deadline = time.time() + LOAD_TIMEOUT
+        while not page.locator(cfg["assistant"]).count():
+            if not is_chat(page.url, cfg):
+                raise ChatMissing(f"chat {url} does not exist or is not yours; use --new or another --target")
+            if time.time() > deadline:
+                raise BridgeError(f"messages of {url} did not load in {LOAD_TIMEOUT}s")
+            page.wait_for_timeout(500)
+    page.wait_for_timeout((COLD_START_WAIT if tab.launched else 1.5) * 1000)
 
 
 def type_multiline(page, text):
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
+    for i, line in enumerate(text.split("\n")):
         if i:
             page.keyboard.press("Shift+Enter")
         if line:
             page.keyboard.insert_text(line)
 
 
-def last_reply(page, cfg):
-    turns = page.locator(cfg["assistant"])
-    if turns.count() == 0:
-        return ""
-    last = turns.last.locator(cfg["text"]).first if cfg["text"] else turns.last
-    return last.inner_text().strip() if not cfg["text"] or last.count() else ""
-
-
-def snapshot(page, cfg):
-    turns = page.locator(cfg["assistant"])
-    if cfg["done"]:
-        if not turns.count() or not turns.last.locator(cfg["done"]).count():
-            return ""
-    elif page.locator(cfg["stop"]).count():
-        return ""
-    text = last_reply(page, cfg)
-    if cfg["media_download"]:
-        n = turns.last.locator(cfg["media_download"]).count() if turns.count() else 0
-        if n:
-            text = f"{text}\n[{n} file(s)]".strip()
-    return text
+def write_prompt(page, cfg, text):
+    composer = page.locator(cfg["composer"]).first
+    composer.focus()
+    # Sites restore unsent drafts, which would otherwise be sent along with this prompt.
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
+    type_multiline(page, text)
+    page.wait_for_timeout(500)
+    typed = len("".join(composer.inner_text().split()))
+    expected = len("".join(text.split()))
+    if typed < expected * 0.9:
+        raise BridgeError(f"message box holds {typed} of {expected} characters")
 
 
 def pick_tool(page, cfg, tool):
@@ -233,78 +420,160 @@ def save_media(page, cfg):
     return saved
 
 
+def prepare(page, cfg, text, files, tool, drive):
+    if tool:
+        pick_tool(page, cfg, tool)
+    if files:
+        attach(page, cfg, files)
+    if drive:
+        attach_drive(page, cfg, drive)
+    write_prompt(page, cfg, text)
+    page.wait_for_selector(cfg["send"], timeout=LOAD_TIMEOUT * 1000)
+    return snapshot(page, cfg)["id"]
+
+
+def wait_reply(tab, cfg, baseline, timeout):
+    deadline = time.time() + timeout
+    history = []
+    url = tab.page.url
+    recoveries = stalled = 0
+    while time.time() < deadline:
+        time.sleep(SETTLE_INTERVAL)
+        try:
+            if not responds(tab.id):
+                raise PlaywrightError("tab stopped responding")
+            if cfg["confirm"]:
+                start = tab.page.locator(cfg["assistant"]).last.get_by_role("button", name=cfg["confirm"])
+                if start.count() and start.first.is_visible():
+                    start.first.click(timeout=10000)
+                    history.clear()
+                    continue
+            now = snapshot(tab.page, cfg)
+            url = tab.page.url
+            stalled = stalled + 1 if now["text"].endswith(RENDER_STALLED) else 0
+            if stalled > STALLED_ROUNDS:
+                raise PlaywrightError("reply did not render")
+        except PlaywrightError as e:
+            # The prompt is already sent, so reopen the chat and read; never send twice.
+            recoveries += 1
+            if not is_chat(url, cfg) or recoveries > ATTEMPTS:
+                raise BridgeError(f"lost the tab after sending ({e.message.splitlines()[0]}); chat: {url}") from None
+            print(f"tab lost after sending, reopening {url}", file=sys.stderr)
+            tab.close()
+            tab.open()
+            try:
+                load(tab, cfg, url)
+            except (PlaywrightError, BridgeError):
+                pass
+            history.clear()
+            stalled = 0
+            continue
+        fresh = now["text"] and not stalled and now["id"] != baseline and not now["busy"]
+        history.append(now["text"] if fresh else None)
+        if settled(history):
+            return now["text"]
+    raise BridgeError(f"no finished reply within {timeout}s; chat: {url}")
+
+
+def watchdog(seconds):
+    def expire():
+        print(f"error: bridge stuck for {seconds}s, giving up", file=sys.stderr, flush=True)
+        os._exit(1)
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=()):
     cfg = PROVIDERS[provider]
     if timeout is None:
         timeout = RESEARCH_TIMEOUT if tool and "research" in tool.lower() else TOOL_TIMEOUT if tool else REPLY_TIMEOUT
-    launched = ensure_chrome(cfg["new_chat"])
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(CDP_URL)
-        pages = [pg for ctx in browser.contexts for pg in ctx.pages]
-        page = pick_page(pages, cfg["hosts"])
-        if page is None:
-            page = browser.contexts[0].new_page()
-            page.goto(cfg["new_chat"], wait_until="domcontentloaded")
+    url = normalize_target(target, provider) or pinned(provider) or cfg["new_chat"]
+    chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
+    tab = None
+    # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
+    guard = watchdog(timeout + ATTEMPTS * (QUEUE_TIMEOUT + 3 * LOAD_TIMEOUT))
+    try:
+        with sync_playwright() as p:
+            try:
+                for attempt in range(1, ATTEMPTS + 1):
+                    try:
+                        tab = Tab(p)
+                        load(tab, cfg, url)
+                        baseline = prepare(tab.page, cfg, text, files, tool, drive)
+                        break
+                    except (PlaywrightError, BridgeError) as e:
+                        if tab:
+                            tab.close()
+                            tab = None
+                        if attempt == ATTEMPTS or isinstance(e, ChatMissing):
+                            raise
+                        print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
+                tab.page.locator(cfg["send"]).first.click(timeout=30000)
+                reply = wait_reply(tab, cfg, baseline, timeout)
+                pin(tab.page.url, provider)
+                if images is not None:
+                    images.extend(save_media(tab.page, cfg))
+                return reply
+            finally:
+                if tab:
+                    tab.close()
+    finally:
+        guard.cancel()
+        if chat:
+            chat.close()
 
-        page.bring_to_front()
-        destination = normalize_target(target, provider) or pinned(provider)
-        if destination and destination.split("?")[0].rstrip("/") != page.url.split("?")[0].rstrip("/"):
-            page.goto(destination, wait_until="domcontentloaded")
-            page.wait_for_selector(cfg["composer"], timeout=30000)
-            if cfg["chat_marker"] in destination:
-                try:
-                    page.wait_for_selector(cfg["assistant"], timeout=30000)
-                except Exception:
-                    pass
-            page.wait_for_timeout(1500)
 
-        if launched:
-            page.wait_for_timeout(COLD_START_WAIT * 1000)
-        baseline = snapshot(page, cfg)
+def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4"):
+    # Feeds wait_reply scripted snapshots: (id, text, busy), or None for a dead tab.
+    from types import SimpleNamespace
+    from unittest.mock import patch
 
-        page.wait_for_selector(cfg["composer"], timeout=30000)
-        if tool:
-            pick_tool(page, cfg, tool)
-        if files:
-            attach(page, cfg, files)
-        if drive:
-            attach_drive(page, cfg, drive)
-        page.locator(cfg["composer"]).focus()
-        type_multiline(page, text)
-        page.wait_for_selector(cfg["send"], timeout=15000)
-        page.click(cfg["send"])
+    feed = iter(rounds)
+    opened = []
+    tab = SimpleNamespace(
+        id="t", page=SimpleNamespace(url=url), close=lambda: None, open=lambda: opened.append(1)
+    )
 
-        deadline = time.time() + timeout
-        history = []
-        while time.time() < deadline:
-            page.wait_for_timeout(int(SETTLE_INTERVAL * 1000))
-            if cfg["confirm"]:
-                start = page.locator(cfg["assistant"]).last.get_by_role("button", name=cfg["confirm"])
-                if start.count() and start.first.is_visible():
-                    start.first.click()
-                    history.clear()
-                    continue
-            history.append(snapshot(page, cfg))
-            if settled(history, baseline):
-                break
+    def fake_snapshot(page, cfg):
+        item = next(feed)
+        if item is None:
+            raise PlaywrightError("dead")
+        return dict(zip(("id", "text", "busy"), item))
 
-        reply = history[-1] if history else ""
-        if not reply:
-            raise RuntimeError(f"timed out waiting for a {provider} reply")
-        pin(page.url, provider)
-        if images is not None:
-            images.extend(save_media(page, cfg))
-        return reply
+    with patch.multiple(
+        sys.modules[__name__], snapshot=fake_snapshot, responds=lambda t: True, load=lambda *a: None, SETTLE_INTERVAL=0
+    ):
+        return wait_reply(tab, PROVIDERS["gpt"], baseline, 5), len(opened)
 
 
 def selftest():
+    done = [("n", "new", False)] * 3
+    assert check_wait_reply([("n", "ne", True), *done]) == ("new", 0)
+    assert check_wait_reply([("old", "same", False)] * 5 + [("n", "same", False)] * 3, "old") == ("same", 0)
+    assert check_wait_reply([("n", "new", False), None, *done]) == ("new", 1)
+    assert check_wait_reply([("n", "new\n\nReload response", False)] * 5 + done) == ("new", 0)
+    assert check_wait_reply([("n", "Reload response", False)] * (STALLED_ROUNDS + 1) + done) == ("new", 1)
+    for dead, url in (([None] * 9, "https://chatgpt.com/c/6a91-c1c4"), ([None], "https://chatgpt.com/")):
+        try:
+            check_wait_reply(dead, url=url)
+            raise AssertionError("expected BridgeError")
+        except BridgeError:
+            pass
     assert not settled([])
     assert not settled(["a", "a"])
     assert not settled(["", "", ""])
     assert not settled(["a", "ab", "abc"])
     assert settled(["a", "abc", "abc", "abc"])
-    assert not settled(["old", "old", "old"], "old")
-    assert settled(["old", "new", "new", "new"], "old")
+    assert not settled(["a", None, "a", "a"])
+    assert is_chat("https://chatgpt.com/c/6a91-c1c4", PROVIDERS["gpt"])
+    assert not is_chat("https://chatgpt.com/c/local-chatgpt%3Aeb67", PROVIDERS["gpt"])
+    held = try_lock("selftest")
+    assert held and try_lock("selftest") is None
+    held.close()
+    try_lock("selftest").close()
     assert normalize_target(None) is None
     assert normalize_target("  ") is None
     assert normalize_target("https://chatgpt.com/") == "https://chatgpt.com/"
@@ -350,6 +619,10 @@ if __name__ == "__main__":
         print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] <text>")
         sys.exit(1)
     images = []
-    print(ask(prompt, target=target, provider=provider, files=files, tool=tool, images=images, drive=drive))
+    try:
+        print(ask(prompt, target=target, provider=provider, files=files, tool=tool, images=images, drive=drive))
+    except (PlaywrightError, BridgeError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
     for f in images:
         print(f"saved: {f}")
