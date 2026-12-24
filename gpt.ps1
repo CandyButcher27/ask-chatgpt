@@ -13,7 +13,8 @@ param(
     [switch]$Gemini,
     [string[]]$File,
     [string[]]$Drive,
-    [string]$Tool
+    [string]$Tool,
+    [switch]$Read
 )
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -41,5 +42,6 @@ if ($Tool) { $nav += @("--tool", $Tool) }
 if ($New) { $nav += "--new" }
 if ($Project) { $nav += @("--target", $Project) }
 
-if ($Text) { & $py $bridge @nav ($Text -join " ") }
+if ($Read) { & $py $bridge @nav --read }
+elseif ($Text) { & $py $bridge @nav ($Text -join " ") }
 else { & $py $hook --relay @nav }

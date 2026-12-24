@@ -35,6 +35,7 @@ COLD_START_WAIT = 6
 LOAD_TIMEOUT = 90
 PROBE_TIMEOUT = 20
 QUEUE_TIMEOUT = 300
+UPLOAD_TIMEOUT = 180
 ATTEMPTS = 3
 # ChatGPT shows this button inside a reply it has not managed to render yet.
 RENDER_STALLED = "Reload response"
@@ -54,6 +55,9 @@ PROVIDERS = {
         "text": None,
         "media_download": None,
         "tools_button": None,
+        "file_input": 'input[type="file"][aria-label="Attach files"]',
+        "copy": 'button[aria-label="Copy"]',
+        "user": 'button[aria-label="Copy message"]',
     },
     "gemini": {
         "new_chat": "https://gemini.google.com/app",
@@ -68,13 +72,24 @@ PROVIDERS = {
         "text": "message-content",
         "media_download": 'button[aria-label="Download full size image"], button[aria-label="Download video"], button[aria-label="Download track"]',
         "tools_button": 'button[aria-label="Upload & tools"]',
+        "file_input": None,
+        "copy": None,
+        "user": None,
     },
 }
 
 SNAPSHOT_JS = """cfg => {
     const turns = document.querySelectorAll(cfg.assistant);
     const last = turns[turns.length - 1];
-    if (!last) return {id: null, text: "", busy: true};
+    const failed = /too many requests|too quickly|rate limit|limit reached|reached (your|our) .*limit|temporarily unavailable|something went wrong|failed to generate|try again later|unusual activity|verify you are human|network error/i;
+    const after = el => !last || (last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const retries = [...document.querySelectorAll("button")]
+        .filter(b => after(b) && /^(retry|try again)$/i.test(b.innerText.trim())).map(b => b.parentElement);
+    const problem = [...document.querySelectorAll('[role="alert"], [role="dialog"]'), ...retries]
+        .filter(el => el.checkVisibility() && !(last && last.contains(el)))
+        .map(el => el.innerText.replace(/\\s+/g, " ").trim()).find(t => failed.test(t)) || null;
+    if (!last) return {id: null, text: "", busy: true, problem};
+    const unanswered = cfg.user && [...document.querySelectorAll(cfg.user)].some(after);
     const body = cfg.text ? last.querySelector(cfg.text) : last;
     const media = cfg.media_download ? last.querySelectorAll(cfg.media_download).length : 0;
     let text = body ? body.innerText.trim() : "";
@@ -82,8 +97,29 @@ SNAPSHOT_JS = """cfg => {
     return {
         id: last.dataset.dilMessageId || last.dataset.messageId || String(turns.length),
         text,
-        busy: cfg.done ? !last.querySelector(cfg.done) : !!document.querySelector(cfg.stop),
+        busy: unanswered || (cfg.done ? !last.querySelector(cfg.done) : !!document.querySelector(cfg.stop)),
+        problem,
     };
+}"""
+
+# Presses the reply's Copy button with the clipboard calls swapped out, which yields Markdown
+# without touching the real clipboard.
+COPY_JS = """async cfg => {
+    const last = [...document.querySelectorAll(cfg.assistant)].pop();
+    const button = [...document.querySelectorAll(cfg.copy)]
+        .find(b => !last.contains(b) && last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!button) return "";
+    let copied = "";
+    const clipboard = navigator.clipboard;
+    clipboard.writeText = async text => { copied = text; };
+    clipboard.write = async items => {
+        for (const item of items)
+            if (item.types.includes("text/plain")) copied = await (await item.getType("text/plain")).text();
+    };
+    document.execCommand = () => false;
+    button.click();
+    for (let i = 0; i < 50 && !copied; i++) await new Promise(r => setTimeout(r, 100));
+    return copied.trim();
 }"""
 
 
@@ -300,7 +336,16 @@ class Tab:
 
 
 def snapshot(page, cfg):
-    return page.evaluate(SNAPSHOT_JS, {k: cfg[k] for k in ("assistant", "text", "media_download", "done", "stop")})
+    return page.evaluate(SNAPSHOT_JS, {k: cfg[k] for k in ("assistant", "text", "media_download", "done", "stop", "user")})
+
+
+def as_markdown(page, cfg, text):
+    if not cfg["copy"]:
+        return text
+    try:
+        return page.evaluate(COPY_JS, {k: cfg[k] for k in ("assistant", "copy")}) or text
+    except PlaywrightError:
+        return text
 
 
 def load(tab, cfg, url):
@@ -361,8 +406,16 @@ def pick_tool(page, cfg, tool):
 
 
 def attach(page, cfg, files):
-    if not cfg["tools_button"]:
-        raise RuntimeError("--file is only supported for gemini")
+    if cfg["file_input"]:
+        chips = page.locator('button[aria-label^="Remove "]')
+        page.locator(cfg["file_input"]).first.set_input_files([str(f) for f in files])
+        deadline = time.time() + UPLOAD_TIMEOUT
+        while chips.count() < len(files) or page.locator('[aria-label^="Uploading"]').count():
+            if time.time() > deadline:
+                problem = snapshot(page, cfg)["problem"]
+                raise BridgeError(f"upload not finished in {UPLOAD_TIMEOUT}s" + (f": {problem}" if problem else ""))
+            page.wait_for_timeout(500)
+        return
     page.locator(cfg["tools_button"]).click()
     with page.expect_file_chooser(timeout=15000) as fc:
         page.locator(".cdk-overlay-container button", has_text="Upload files").first.click()
@@ -436,7 +489,7 @@ def wait_reply(tab, cfg, baseline, timeout):
     deadline = time.time() + timeout
     history = []
     url = tab.page.url
-    recoveries = stalled = 0
+    recoveries = stalled = problems = 0
     while time.time() < deadline:
         time.sleep(SETTLE_INTERVAL)
         try:
@@ -472,7 +525,10 @@ def wait_reply(tab, cfg, baseline, timeout):
         history.append(now["text"] if fresh else None)
         if settled(history):
             return now["text"]
-    raise BridgeError(f"no finished reply within {timeout}s; chat: {url}")
+        problems = problems + 1 if now["problem"] and not fresh else 0
+        if problems >= SETTLE_ROUNDS:
+            raise BridgeError(f"site reported: {now['problem'][:300]}; chat: {url}")
+    raise BridgeError(f"no finished reply within {timeout}s; fetch it later with: --read --target {url}")
 
 
 def watchdog(seconds):
@@ -486,11 +542,16 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=()):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False):
     cfg = PROVIDERS[provider]
+    for f in files:
+        if not Path(f).is_file():
+            raise BridgeError(f"no such file: {f}")
     if timeout is None:
         timeout = RESEARCH_TIMEOUT if tool and "research" in tool.lower() else TOOL_TIMEOUT if tool else REPLY_TIMEOUT
     url = normalize_target(target, provider) or pinned(provider) or cfg["new_chat"]
+    if read and not is_chat(url, cfg):
+        raise BridgeError("--read needs a chat: pass --target <url|chatid>")
     chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
     tab = None
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
@@ -502,7 +563,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                     try:
                         tab = Tab(p)
                         load(tab, cfg, url)
-                        baseline = prepare(tab.page, cfg, text, files, tool, drive)
+                        baseline = None if read else prepare(tab.page, cfg, text, files, tool, drive)
                         break
                     except (PlaywrightError, BridgeError) as e:
                         if tab:
@@ -511,8 +572,10 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                         if attempt == ATTEMPTS or isinstance(e, ChatMissing):
                             raise
                         print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
-                tab.page.locator(cfg["send"]).first.click(timeout=30000)
+                if not read:
+                    tab.page.locator(cfg["send"]).first.click(timeout=30000)
                 reply = wait_reply(tab, cfg, baseline, timeout)
+                reply = as_markdown(tab.page, cfg, reply)
                 pin(tab.page.url, provider)
                 if images is not None:
                     images.extend(save_media(tab.page, cfg))
@@ -541,7 +604,7 @@ def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4
         item = next(feed)
         if item is None:
             raise PlaywrightError("dead")
-        return dict(zip(("id", "text", "busy"), item))
+        return dict(zip(("id", "text", "busy", "problem"), (*item, None)))
 
     with patch.multiple(
         sys.modules[__name__], snapshot=fake_snapshot, responds=lambda t: True, load=lambda *a: None, SETTLE_INTERVAL=0
@@ -556,9 +619,11 @@ def selftest():
     assert check_wait_reply([("n", "new", False), None, *done]) == ("new", 1)
     assert check_wait_reply([("n", "new\n\nReload response", False)] * 5 + done) == ("new", 0)
     assert check_wait_reply([("n", "Reload response", False)] * (STALLED_ROUNDS + 1) + done) == ("new", 1)
-    for dead, url in (([None] * 9, "https://chatgpt.com/c/6a91-c1c4"), ([None], "https://chatgpt.com/")):
+    limit = ("old", "previous", False, "Too many requests")
+    assert check_wait_reply([limit, limit, *done], "old") == ("new", 0)
+    for dead, url in (([limit] * 3, "https://chatgpt.com/c/6a91-c1c4"), ([None] * 9, "https://chatgpt.com/c/6a91-c1c4"), ([None], "https://chatgpt.com/")):
         try:
-            check_wait_reply(dead, url=url)
+            check_wait_reply(dead, "old", url=url)
             raise AssertionError("expected BridgeError")
         except BridgeError:
             pass
@@ -614,13 +679,17 @@ if __name__ == "__main__":
         args.remove("--new")
         target = PROVIDERS[provider]["new_chat"]
 
-    prompt = " ".join(args).strip() or sys.stdin.read().strip()
-    if not prompt:
-        print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] <text>")
+    read = "--read" in args
+    if read:
+        args.remove("--read")
+
+    prompt = "" if read else " ".join(args).strip() or sys.stdin.read().strip()
+    if not prompt and not read:
+        print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] <text>\n       gpt_bridge.py --read [--target <url|chatid>]")
         sys.exit(1)
     images = []
     try:
-        print(ask(prompt, target=target, provider=provider, files=files, tool=tool, images=images, drive=drive))
+        print(ask(prompt, target=target, provider=provider, files=files, tool=tool, images=images, drive=drive, read=read))
     except (PlaywrightError, BridgeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
