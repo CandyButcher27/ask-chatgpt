@@ -18,3 +18,5 @@ jobs:
       - run: uv run gpt_bridge.py --selftest
       - run: uv run pytest -q
       - run: uv run stop_hook.py --status
+      - run: uv build
+      - run: uvx --from (Get-Item dist/*.whl).FullName ask-chatgpt --selftest
