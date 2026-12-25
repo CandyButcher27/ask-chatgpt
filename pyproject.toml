@@ -1,0 +1,17 @@
+[project]
+name = "gpt-automation"
+version = "0.1.0"
+description = "Ask ChatGPT from your terminal or Claude Code, through your own signed-in Chrome."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.62.0",
+    "pyautogui>=0.9.54",
+    "pygetwindow>=0.0.9",
+    "pyperclip>=1.11.0",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'win32'"]
