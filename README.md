@@ -1,17 +1,19 @@
-# gpt-automation
+# ask-chatgpt
+
+<!-- mcp-name: io.github.CandyButcher27/ask-chatgpt -->
 
 **Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome. No API key.**
 
-[![CI](https://github.com/CandyButcher27/gpt-automation/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/gpt-automation/actions/workflows/ci.yml)
+[![CI](https://github.com/CandyButcher27/ask-gpt/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/ask-gpt/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/CandyButcher27/ask-gpt/blob/main/LICENSE)
 
-![A file is sent to ChatGPT from the terminal, then a follow-up question continues the same chat](assets/demo.gif)
+![A file is sent to ChatGPT from the terminal, then a follow-up question continues the same chat](https://raw.githubusercontent.com/CandyButcher27/ask-gpt/main/assets/demo.gif)
 
 <sub>Real replies, replayed. The waits (104 s with a cold Chrome start, then 66 s) are shortened and the output is lightly trimmed.</sub>
 
-gpt-automation types your prompt into the ChatGPT web app, waits for the finished reply, and prints it as Markdown. It drives a separate Chrome profile over the Chrome DevTools Protocol, so your normal browser stays untouched.
+ask-chatgpt types your prompt into the ChatGPT web app, waits for the finished reply, and prints it as Markdown. It drives a separate Chrome profile over the Chrome DevTools Protocol, so your normal browser stays untouched.
 
 ## Features
 
@@ -26,49 +28,64 @@ gpt-automation types your prompt into the ChatGPT web app, waits for the finishe
 
 ## Install
 
-You need Windows, Google Chrome, Python 3.11 or newer, and a ChatGPT account.
+You need Windows, Google Chrome, a ChatGPT account, and [uv](https://docs.astral.sh/uv/getting-started/installation/). The package is called `ask-chatgpt`.
+
+Sign in once. This opens Chrome with its own profile:
 
 ```powershell
-git clone https://github.com/CandyButcher27/gpt-automation.git
-cd gpt-automation
-pip install uv
+uvx ask-chatgpt --login
+```
+
+Then add the MCP server to your agent, or use the command line:
+
+```powershell
+claude mcp add --scope user chatgpt -- uvx ask-chatgpt --mcp
+uvx ask-chatgpt --new "Give me three edge cases for a date parser"
+```
+
+After that, Chrome is started for you when it is not running. The login and saved chats are kept in `%LOCALAPPDATA%\ask-chatgpt`.
+
+<details>
+<summary>Install from source</summary>
+
+You need this for the `gpt.ps1` wrapper and the Claude Code hook. A checkout keeps its own login and chats in its folder.
+
+```powershell
+git clone https://github.com/CandyButcher27/ask-gpt.git
+cd ask-gpt
 uv sync
+.\gpt.ps1 -Chrome    # sign in once
 ```
 
-Sign in once. This opens Chrome with its own profile, stored in `chrome-cdp-profile/`:
+To run the latest commit without cloning: `uvx --from git+https://github.com/CandyButcher27/ask-gpt ask-chatgpt --login`.
 
-```powershell
-.\gpt.ps1 -Chrome
-```
-
-After that, the bridge starts Chrome by itself when it is not running.
+</details>
 
 ## Quick start
 
+Install the command to skip typing `uvx`: `uv tool install ask-chatgpt`.
+
 ```powershell
 # New chat
-.\gpt.ps1 -New "Give me three edge cases for a date parser"
+ask-chatgpt --new "Give me three edge cases for a date parser"
 
 # Continue the same chat
-.\gpt.ps1 "Write a test for the second one"
+ask-chatgpt "Write a test for the second one"
 
 # Send a file and use ChatGPT's Think mode
-.\gpt.ps1 -New -Think -File .\stop_hook.py "Review this for bugs"
+ask-chatgpt --new --think --file .\app.py "Review this for bugs"
 
 # Print the last reply again without sending anything
-.\gpt.ps1 -Read
+ask-chatgpt --read
 ```
 
-`gpt.ps1` wraps `gpt_bridge.py`. Call the Python script directly from other shells and tools:
+Input can also come from a pipe: `git diff | ask-chatgpt --new`.
 
-```bash
-uv run gpt_bridge.py --new --file notes.md "Summarise this"
-git diff | uv run gpt_bridge.py --new
-```
+From a checkout, use `.\gpt.ps1` or `uv run gpt_bridge.py` in place of `ask-chatgpt`.
 
 ## Options
 
-| `gpt_bridge.py` | `gpt.ps1` | What it does |
+| `ask-chatgpt` | `gpt.ps1` | What it does |
 | --- | --- | --- |
 | `--new` | `-New` | Start a new chat |
 | `--target <url or id>` | `-Project <url or id>` | Use a specific chat or ChatGPT project |
@@ -78,26 +95,35 @@ git diff | uv run gpt_bridge.py --new
 | `--json` | | Print one JSON object with `reply`, `chat` (URL), and `files` |
 | `--selftest` | | Run the offline checks |
 | | `-Where`, `-Unpin` | Show or forget the last chat |
-| | `-Chrome` | Open the bridge's Chrome window |
+| `--login` | `-Chrome` | Open the bridge's Chrome window to sign in |
+| `--mcp` | | Run the MCP server |
 
 ## MCP server
 
-Complete the install and sign-in above first. Then add the server to Claude Code, with your own path:
+Sign in first with `uvx ask-chatgpt --login`. Then add the server to Claude Code:
 
 ```powershell
-claude mcp add --scope user chatgpt -- uv run --directory C:\path\to\gpt-automation mcp_server.py
+claude mcp add --scope user chatgpt -- uvx ask-chatgpt --mcp
 ```
 
 For Codex, add this to `~/.codex/config.toml`. Codex stops tool calls after 60 seconds by default, which is too short here:
 
 ```toml
 [mcp_servers.chatgpt]
-command = "uv"
-args = ["run", "--directory", 'C:\path\to\gpt-automation', "mcp_server.py"]
+command = "uvx"
+args = ["ask-chatgpt", "--mcp"]
 tool_timeout_sec = 900
 ```
 
-Other clients that start stdio servers can use the same command and arguments.
+For clients that use a JSON file, such as Claude Desktop or Cursor:
+
+```json
+{
+  "mcpServers": {
+    "chatgpt": { "command": "uvx", "args": ["ask-chatgpt", "--mcp"] }
+  }
+}
+```
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
@@ -108,9 +134,9 @@ The server reports progress every 15 seconds while it waits. `files` takes absol
 
 ## Relay with the Claude Code hook
 
-To send Claude's replies to ChatGPT automatically, use the Stop hook:
+To send Claude's replies to ChatGPT automatically, use the Stop hook. It needs an install from source:
 
-1. Copy the `hooks` block from [`hook-snippet.json`](hook-snippet.json) into `~/.claude/settings.json` and fix the two paths.
+1. Copy the `hooks` block from [`hook-snippet.json`](https://github.com/CandyButcher27/ask-gpt/blob/main/hook-snippet.json) into `~/.claude/settings.json` and fix the two paths.
 2. Turn the relay on with `.\gpt.ps1 -On`, and off with `.\gpt.ps1 -Off`. It is off by default.
 
 While it is on, each Claude reply of 40 characters or more goes to ChatGPT, and the answer is pasted into the window that was active. Set `GPT_BRIDGE_AUTOCONTINUE=1` to hand the answer straight back to Claude instead.
@@ -142,7 +168,7 @@ flowchart LR
 ## Before you use it
 
 - Port 9222 gives any program on your computer control of the bridge's Chrome window while it is open, including the account signed in there. Close that window when you are done.
-- `chrome-cdp-profile/` holds your login. It is ignored by git; never share it.
+- `chrome-cdp-profile` holds your login. It is in `%LOCALAPPDATA%\ask-chatgpt`, or in the checkout, where git ignores it. Never share it.
 - Automating a web app may conflict with the provider's terms of use, and your plan's message limits still apply. Use your own account, at your own risk.
 
 This project is not affiliated with OpenAI, Google, or Anthropic.
@@ -163,4 +189,4 @@ File upload, Markdown replies, and `--read` were inspired by [steipete/oracle](h
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/CandyButcher27/ask-gpt/blob/main/LICENSE)
