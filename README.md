@@ -91,6 +91,7 @@ From a checkout, use `.\gpt.ps1` or `uv run gpt_bridge.py` in place of `ask-chat
 | `--target <url or id>` | `-Project <url or id>` | Use a specific chat or ChatGPT project |
 | `--file <path>` | `-File <path>` | Attach a file; repeat the flag, or pass a list in PowerShell |
 | `--think` | `-Think` | Turn on ChatGPT's Think toggle |
+| `--keep-open` | | Leave the chat's tab open after the reply |
 | `--read` | `-Read` | Print the last reply of the chat, send nothing |
 | `--json` | | Print one JSON object with `reply`, `chat` (URL), and `files` |
 | `--selftest` | | Run the offline checks |

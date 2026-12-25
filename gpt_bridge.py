@@ -134,7 +134,7 @@ COPY_JS = """async cfg => {
 }"""
 
 
-USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
+USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] [--keep-open] <text>
        ask-chatgpt --read [--target <url|chatid>]
        ask-chatgpt --login    sign in to ChatGPT once
        ask-chatgpt --mcp      run the MCP server on stdio"""
@@ -356,9 +356,10 @@ class Tab:
         finally:
             startup.close()
 
-    def close(self):
+    def close(self, keep_open=False):
         if self.owner:
-            close_target(self.id)
+            if not keep_open:
+                close_target(self.id)
             self.owner.close()
             self.owner = None
             drop_lock(self.id)
@@ -586,7 +587,7 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None, keep_open=False):
     cfg = PROVIDERS[provider]
     for f in files:
         if not Path(f).is_file():
@@ -601,6 +602,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
         pin_file(provider).unlink(missing_ok=True)
     chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
     tab = None
+    finished = False
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
     guard = watchdog(timeout + ATTEMPTS * (QUEUE_TIMEOUT + 3 * LOAD_TIMEOUT))
     try:
@@ -629,10 +631,11 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                     chat_url.append(tab.page.url)
                 if images is not None:
                     images.extend(save_media(tab.page, cfg))
+                finished = True
                 return reply
             finally:
                 if tab:
-                    tab.close()
+                    tab.close(keep_open and finished)
     finally:
         guard.cancel()
         if chat:
@@ -757,6 +760,10 @@ def main():
     if think:
         args.remove("--think")
 
+    keep_open = "--keep-open" in args
+    if keep_open:
+        args.remove("--keep-open")
+
     as_json = "--json" in args
     if as_json:
         args.remove("--json")
@@ -770,7 +777,7 @@ def main():
     try:
         reply = ask(
             prompt, target=target, provider=provider, files=files, tool=tool,
-            images=images, drive=drive, read=read, think=think, chat_url=chat_url,
+            images=images, drive=drive, read=read, think=think, chat_url=chat_url, keep_open=keep_open,
         )
         if as_json:
             print(json.dumps({"reply": reply, "chat": chat_url[0], "files": [str(f) for f in images]}, ensure_ascii=False))
