@@ -39,6 +39,7 @@ RESEARCH_TIMEOUT = 3600
 COLD_START_WAIT = 6
 # A loaded machine needs 30-75 s to show the ChatGPT composer.
 LOAD_TIMEOUT = 90
+SIGNED_OUT_GRACE = 10
 PROBE_TIMEOUT = 20
 QUEUE_TIMEOUT = 300
 UPLOAD_TIMEOUT = 180
@@ -65,6 +66,7 @@ PROVIDERS = {
         "copy": 'button[aria-label="Copy"]',
         "user": 'button[aria-label="Copy message"]',
         "think": 'button[aria-pressed]:has-text("Think")',
+        "login": 'button:visible:text-is("Log in")',
     },
     "gemini": {
         "new_chat": "https://gemini.google.com/app",
@@ -83,6 +85,7 @@ PROVIDERS = {
         "copy": None,
         "user": None,
         "think": None,
+        "login": None,
     },
 }
 
@@ -142,6 +145,10 @@ class BridgeError(RuntimeError):
 
 
 class ChatMissing(BridgeError):
+    pass
+
+
+class SignedOut(BridgeError):
     pass
 
 
@@ -373,8 +380,12 @@ def as_markdown(page, cfg, text):
 def load(tab, cfg, url):
     page = tab.page
     try:
-        page.wait_for_selector(cfg["composer"], timeout=LOAD_TIMEOUT * 1000)
+        page.wait_for_selector(", ".join(filter(None, (cfg["composer"], cfg["login"]))), timeout=LOAD_TIMEOUT * 1000)
+        signed_out = cfg["login"] and page.locator(cfg["login"]).count()
+        page.wait_for_selector(cfg["composer"], timeout=(SIGNED_OUT_GRACE if signed_out else LOAD_TIMEOUT) * 1000)
     except PlaywrightError:
+        if cfg["login"] and page.locator(cfg["login"]).count():
+            raise SignedOut(f"not signed in to ChatGPT; run ask-chatgpt with --login, sign in, then ask again (profile: {PROFILE})") from None
         seen = " ".join(page.locator("body").inner_text(timeout=5000).split())[:300]
         raise BridgeError(f"no message box at {page.url}; page shows: {seen!r}") from None
     if is_chat(url, cfg):
@@ -605,7 +616,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                         if tab:
                             tab.close()
                             tab = None
-                        if attempt == ATTEMPTS or isinstance(e, ChatMissing):
+                        if attempt == ATTEMPTS or isinstance(e, (ChatMissing, SignedOut)):
                             raise
                         print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
                 if not read:
