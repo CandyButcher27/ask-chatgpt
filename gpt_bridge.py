@@ -39,6 +39,7 @@ RESEARCH_TIMEOUT = 3600
 COLD_START_WAIT = 6
 # A loaded machine needs 30-75 s to show the ChatGPT composer.
 LOAD_TIMEOUT = 90
+SIGNED_OUT_GRACE = 10
 PROBE_TIMEOUT = 20
 QUEUE_TIMEOUT = 300
 UPLOAD_TIMEOUT = 180
@@ -65,6 +66,7 @@ PROVIDERS = {
         "copy": 'button[aria-label="Copy"]',
         "user": 'button[aria-label="Copy message"]',
         "think": 'button[aria-pressed]:has-text("Think")',
+        "login": 'button:visible:text-is("Log in")',
     },
     "gemini": {
         "new_chat": "https://gemini.google.com/app",
@@ -83,6 +85,7 @@ PROVIDERS = {
         "copy": None,
         "user": None,
         "think": None,
+        "login": None,
     },
 }
 
@@ -131,7 +134,7 @@ COPY_JS = """async cfg => {
 }"""
 
 
-USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
+USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] [--keep-open] <text>
        ask-chatgpt --read [--target <url|chatid>]
        ask-chatgpt --login    sign in to ChatGPT once
        ask-chatgpt --mcp      run the MCP server on stdio"""
@@ -142,6 +145,10 @@ class BridgeError(RuntimeError):
 
 
 class ChatMissing(BridgeError):
+    pass
+
+
+class SignedOut(BridgeError):
     pass
 
 
@@ -237,6 +244,9 @@ def ensure_chrome():
             chrome,
             f"--remote-debugging-port={CDP_PORT}",
             f"--user-data-dir={PROFILE}",
+            # A new profile otherwise opens on Chrome's own sign-in page, which ChatGPT does not need.
+            "--no-first-run",
+            "--no-default-browser-check",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
@@ -346,9 +356,10 @@ class Tab:
         finally:
             startup.close()
 
-    def close(self):
+    def close(self, keep_open=False):
         if self.owner:
-            close_target(self.id)
+            if not keep_open:
+                close_target(self.id)
             self.owner.close()
             self.owner = None
             drop_lock(self.id)
@@ -370,8 +381,12 @@ def as_markdown(page, cfg, text):
 def load(tab, cfg, url):
     page = tab.page
     try:
-        page.wait_for_selector(cfg["composer"], timeout=LOAD_TIMEOUT * 1000)
+        page.wait_for_selector(", ".join(filter(None, (cfg["composer"], cfg["login"]))), timeout=LOAD_TIMEOUT * 1000)
+        signed_out = cfg["login"] and page.locator(cfg["login"]).count()
+        page.wait_for_selector(cfg["composer"], timeout=(SIGNED_OUT_GRACE if signed_out else LOAD_TIMEOUT) * 1000)
     except PlaywrightError:
+        if cfg["login"] and page.locator(cfg["login"]).count():
+            raise SignedOut(f"not signed in to ChatGPT; run ask-chatgpt with --login, sign in, then ask again (profile: {PROFILE})") from None
         seen = " ".join(page.locator("body").inner_text(timeout=5000).split())[:300]
         raise BridgeError(f"no message box at {page.url}; page shows: {seen!r}") from None
     if is_chat(url, cfg):
@@ -572,7 +587,7 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None, keep_open=False):
     cfg = PROVIDERS[provider]
     for f in files:
         if not Path(f).is_file():
@@ -587,6 +602,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
         pin_file(provider).unlink(missing_ok=True)
     chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
     tab = None
+    finished = False
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
     guard = watchdog(timeout + ATTEMPTS * (QUEUE_TIMEOUT + 3 * LOAD_TIMEOUT))
     try:
@@ -602,7 +618,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                         if tab:
                             tab.close()
                             tab = None
-                        if attempt == ATTEMPTS or isinstance(e, ChatMissing):
+                        if attempt == ATTEMPTS or isinstance(e, (ChatMissing, SignedOut)):
                             raise
                         print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
                 if not read:
@@ -615,10 +631,11 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                     chat_url.append(tab.page.url)
                 if images is not None:
                     images.extend(save_media(tab.page, cfg))
+                finished = True
                 return reply
             finally:
                 if tab:
-                    tab.close()
+                    tab.close(keep_open and finished)
     finally:
         guard.cancel()
         if chat:
@@ -743,6 +760,10 @@ def main():
     if think:
         args.remove("--think")
 
+    keep_open = "--keep-open" in args
+    if keep_open:
+        args.remove("--keep-open")
+
     as_json = "--json" in args
     if as_json:
         args.remove("--json")
@@ -756,7 +777,7 @@ def main():
     try:
         reply = ask(
             prompt, target=target, provider=provider, files=files, tool=tool,
-            images=images, drive=drive, read=read, think=think, chat_url=chat_url,
+            images=images, drive=drive, read=read, think=think, chat_url=chat_url, keep_open=keep_open,
         )
         if as_json:
             print(json.dumps({"reply": reply, "chat": chat_url[0], "files": [str(f) for f in images]}, ensure_ascii=False))

@@ -1,6 +1,6 @@
 [project]
 name = "ask-chatgpt"
-version = "0.1.0"
+version = "0.1.1"
 description = "Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome."
 readme = "README.md"
 license = "MIT"

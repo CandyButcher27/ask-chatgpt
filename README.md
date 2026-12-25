@@ -36,6 +36,8 @@ Sign in once. This opens Chrome with its own profile:
 uvx ask-chatgpt --login
 ```
 
+This profile is separate from your normal Chrome, so it does not list your Google accounts: type your address the first time. Wait until ChatGPT shows its message box before you ask anything.
+
 Then add the MCP server to your agent, or use the command line:
 
 ```powershell
@@ -44,6 +46,8 @@ uvx ask-chatgpt --new "Give me three edge cases for a date parser"
 ```
 
 After that, Chrome is started for you when it is not running. The login and saved chats are kept in `%LOCALAPPDATA%\ask-chatgpt`.
+
+To update, run `uvx ask-chatgpt@latest --help` once. Your login is kept.
 
 <details>
 <summary>Install from source</summary>
@@ -75,6 +79,9 @@ ask-chatgpt "Write a test for the second one"
 # Send a file and use ChatGPT's Think mode
 ask-chatgpt --new --think --file .\app.py "Review this for bugs"
 
+# Leave the chat open in Chrome after the reply
+ask-chatgpt --keep-open "Explain that in more detail"
+
 # Print the last reply again without sending anything
 ask-chatgpt --read
 ```
@@ -91,6 +98,7 @@ From a checkout, use `.\gpt.ps1` or `uv run gpt_bridge.py` in place of `ask-chat
 | `--target <url or id>` | `-Project <url or id>` | Use a specific chat or ChatGPT project |
 | `--file <path>` | `-File <path>` | Attach a file; repeat the flag, or pass a list in PowerShell |
 | `--think` | `-Think` | Turn on ChatGPT's Think toggle |
+| `--keep-open` | | Leave the chat's tab open after the reply |
 | `--read` | `-Read` | Print the last reply of the chat, send nothing |
 | `--json` | | Print one JSON object with `reply`, `chat` (URL), and `files` |
 | `--selftest` | | Run the offline checks |
@@ -157,7 +165,7 @@ flowchart LR
 1. Start Chrome if port 9222 is closed, and clear any frozen or orphaned tabs.
 2. Open a background tab on the chat, attach the files, and type the prompt.
 3. Send once, then poll until a new message stops changing.
-4. Read the reply through the page's own Copy button, and close the tab.
+4. Read the reply through the page's own Copy button, and close the tab unless `--keep-open` is set.
 
 ## Limits
 
