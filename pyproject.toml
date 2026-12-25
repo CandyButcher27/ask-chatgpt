@@ -1,13 +1,51 @@
 [project]
-name = "gpt-automation"
+name = "ask-chatgpt"
 version = "0.1.0"
-description = "Ask ChatGPT from your terminal or Claude Code, through your own signed-in Chrome."
+description = "Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = ["chatgpt", "claude-code", "mcp", "mcp-server", "playwright"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+]
 dependencies = [
-    "mcp>=2.4.1",
+    "mcp>=2.4.1,<3",
     "playwright>=1.62.0",
+]
+
+[project.urls]
+Repository = "https://github.com/CandyButcher27/ask-gpt"
+Issues = "https://github.com/CandyButcher27/ask-gpt/issues"
+
+[project.scripts]
+ask-chatgpt = "ask_chatgpt.gpt_bridge:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+# The modules stay at the repo root, where hooks and scripts call them by path.
+[tool.hatch.build.targets.wheel.force-include]
+"gpt_bridge.py" = "ask_chatgpt/gpt_bridge.py"
+"mcp_server.py" = "ask_chatgpt/mcp_server.py"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["gpt_bridge.py", "mcp_server.py"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+# Only stop_hook.py uses these, and it runs from a checkout.
+hook = [
     "pyautogui>=0.9.54",
     "pygetwindow>=0.0.9",
     "pyperclip>=1.11.0",
@@ -15,12 +53,8 @@ dependencies = [
 
 [tool.uv]
 package = false
+default-groups = ["dev", "hook"]
 environments = ["sys_platform == 'win32'"]
-
-[dependency-groups]
-dev = [
-    "pytest>=9.2.0",
-]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
