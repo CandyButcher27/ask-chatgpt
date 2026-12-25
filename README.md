@@ -1,6 +1,6 @@
 # gpt-automation
 
-**Ask ChatGPT from your terminal or from Claude Code, through your own signed-in Chrome. No API key.**
+**Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome. No API key.**
 
 [![CI](https://github.com/CandyButcher27/gpt-automation/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/gpt-automation/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
@@ -15,6 +15,7 @@ gpt-automation types your prompt into the ChatGPT web app, waits for the finishe
 
 ## Features
 
+- **MCP server.** Agents get `ask_chatgpt` and `read_chatgpt` as tools.
 - **Follow-ups work.** The last chat is remembered, one per Claude Code session, so the next prompt continues it.
 - **File uploads.** Attach one or more files with `--file`.
 - **Markdown replies.** Code blocks and lists survive, and your clipboard is not touched.
@@ -74,13 +75,40 @@ git diff | uv run gpt_bridge.py --new
 | `--file <path>` | `-File <path>` | Attach a file; repeat the flag, or pass a list in PowerShell |
 | `--think` | `-Think` | Turn on ChatGPT's Think toggle |
 | `--read` | `-Read` | Print the last reply of the chat, send nothing |
+| `--json` | | Print one JSON object with `reply`, `chat` (URL), and `files` |
 | `--selftest` | | Run the offline checks |
 | | `-Where`, `-Unpin` | Show or forget the last chat |
 | | `-Chrome` | Open the bridge's Chrome window |
 
-## Use it with Claude Code
+## MCP server
 
-Claude Code can run the commands above like any other script. To relay automatically, use the Stop hook:
+Complete the install and sign-in above first. Then add the server to Claude Code, with your own path:
+
+```powershell
+claude mcp add --scope user chatgpt -- uv run --directory C:\path\to\gpt-automation mcp_server.py
+```
+
+For Codex, add this to `~/.codex/config.toml`. Codex stops tool calls after 60 seconds by default, which is too short here:
+
+```toml
+[mcp_servers.chatgpt]
+command = "uv"
+args = ["run", "--directory", 'C:\path\to\gpt-automation', "mcp_server.py"]
+tool_timeout_sec = 900
+```
+
+Other clients that start stdio servers can use the same command and arguments.
+
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `ask_chatgpt` | `prompt`, `files`, `new_chat`, `chat`, `think` | Sends a prompt and returns the reply and the chat URL. Continues the session's last chat unless told otherwise. |
+| `read_chatgpt` | `chat` | Returns the last reply without sending anything. Use it when a call timed out. |
+
+The server reports progress every 15 seconds while it waits. `files` takes absolute paths, and an agent that can call the tool can upload any file you can read, so review calls before you approve them.
+
+## Relay with the Claude Code hook
+
+To send Claude's replies to ChatGPT automatically, use the Stop hook:
 
 1. Copy the `hooks` block from [`hook-snippet.json`](hook-snippet.json) into `~/.claude/settings.json` and fix the two paths.
 2. Turn the relay on with `.\gpt.ps1 -On`, and off with `.\gpt.ps1 -Off`. It is off by default.
@@ -93,7 +121,7 @@ To relay only the latest Claude reply once, run `.\gpt.ps1` with no text from th
 
 ```mermaid
 flowchart LR
-    A[Terminal or<br/>Claude Code hook] -->|prompt, files| B[gpt_bridge.py]
+    A[Terminal, MCP client,<br/>or Claude Code hook] -->|prompt, files| B[gpt_bridge.py]
     B -->|DevTools Protocol<br/>127.0.0.1:9222| C[Chrome<br/>separate profile]
     C --> D[chatgpt.com]
     D -->|finished reply| B
@@ -124,9 +152,10 @@ This project is not affiliated with OpenAI, Google, or Anthropic.
 ```powershell
 uv sync
 uv run gpt_bridge.py --selftest
+uv run pytest
 ```
 
-The self-test needs no browser and no login. CI runs it on every pull request.
+Both run without a browser or a login. CI runs them on every pull request.
 
 ## Credits
 

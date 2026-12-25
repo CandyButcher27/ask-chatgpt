@@ -128,7 +128,7 @@ COPY_JS = """async cfg => {
 }"""
 
 
-USAGE = """usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
+USAGE = """usage: gpt_bridge.py [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
        gpt_bridge.py --read [--target <url|chatid>]"""
 
 
@@ -509,7 +509,7 @@ def prepare(page, cfg, text, files, tool, drive, think):
     return snapshot(page, cfg)["id"]
 
 
-def wait_reply(tab, cfg, baseline, timeout):
+def wait_reply(tab, cfg, baseline, timeout, on_chat=lambda url: None):
     deadline = time.time() + timeout
     history = []
     url = tab.page.url
@@ -527,6 +527,7 @@ def wait_reply(tab, cfg, baseline, timeout):
                     continue
             now = snapshot(tab.page, cfg)
             url = tab.page.url
+            on_chat(url)
             stalled = stalled + 1 if now["text"].endswith(RENDER_STALLED) else 0
             if stalled > STALLED_ROUNDS:
                 raise PlaywrightError("reply did not render")
@@ -566,7 +567,7 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None):
     cfg = PROVIDERS[provider]
     for f in files:
         if not Path(f).is_file():
@@ -575,7 +576,10 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
         timeout = RESEARCH_TIMEOUT if tool and "research" in tool.lower() else TOOL_TIMEOUT if tool else REPLY_TIMEOUT
     url = normalize_target(target, provider) or pinned(provider) or cfg["new_chat"]
     if read and not is_chat(url, cfg):
-        raise BridgeError("--read needs a chat: pass --target <url|chatid>")
+        raise BridgeError("no chat to read yet: pass --target <url|chatid>")
+    if url == cfg["new_chat"]:
+        # If this run is cut off, --read must find no chat rather than the previous one's reply.
+        pin_file(provider).unlink(missing_ok=True)
     chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
     tab = None
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
@@ -598,9 +602,12 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
                         print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
                 if not read:
                     tab.page.locator(cfg["send"]).first.click(timeout=30000)
-                reply = wait_reply(tab, cfg, baseline, timeout)
+                # Pinned while waiting, so --read finds the right chat after a timeout or a kill.
+                reply = wait_reply(tab, cfg, baseline, timeout, lambda url: url == pinned(provider) or pin(url, provider))
                 reply = as_markdown(tab.page, cfg, reply)
                 pin(tab.page.url, provider)
+                if chat_url is not None:
+                    chat_url.append(tab.page.url)
                 if images is not None:
                     images.extend(save_media(tab.page, cfg))
                 return reply
@@ -613,7 +620,7 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
             chat.close()
 
 
-def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4"):
+def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4", on_chat=lambda url: None):
     # Feeds wait_reply scripted snapshots: (id, text, busy), or None for a dead tab.
     from types import SimpleNamespace
     from unittest.mock import patch
@@ -633,13 +640,15 @@ def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4
     with patch.multiple(
         sys.modules[__name__], snapshot=fake_snapshot, responds=lambda t: True, load=lambda *a: None, SETTLE_INTERVAL=0
     ):
-        return wait_reply(tab, PROVIDERS["gpt"], baseline, 5), len(opened)
+        return wait_reply(tab, PROVIDERS["gpt"], baseline, 5, on_chat), len(opened)
 
 
 def selftest():
     done = [("n", "new", False)] * 3
     assert check_wait_reply([("n", "ne", True), *done]) == ("new", 0)
     assert check_wait_reply([("old", "same", False)] * 5 + [("n", "same", False)] * 3, "old") == ("same", 0)
+    urls = []
+    assert check_wait_reply(done, on_chat=urls.append) == ("new", 0) and urls
     assert check_wait_reply([("n", "new", False), None, *done]) == ("new", 1)
     assert check_wait_reply([("n", "new\n\nReload response", False)] * 5 + done) == ("new", 0)
     assert check_wait_reply([("n", "Reload response", False)] * (STALLED_ROUNDS + 1) + done) == ("new", 1)
@@ -673,7 +682,7 @@ def selftest():
 
 
 if __name__ == "__main__":
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if getattr(stream, "reconfigure", None):
             stream.reconfigure(encoding="utf-8", errors="replace")
 
@@ -714,20 +723,27 @@ if __name__ == "__main__":
     if think:
         args.remove("--think")
 
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+
     prompt = "" if read else " ".join(args).strip() or sys.stdin.read().strip()
     if not prompt and not read:
         print(USAGE)
         sys.exit(1)
     images = []
+    chat_url = []
     try:
-        print(
-            ask(
-                prompt, target=target, provider=provider, files=files, tool=tool,
-                images=images, drive=drive, read=read, think=think,
-            )
+        reply = ask(
+            prompt, target=target, provider=provider, files=files, tool=tool,
+            images=images, drive=drive, read=read, think=think, chat_url=chat_url,
         )
+        if as_json:
+            print(json.dumps({"reply": reply, "chat": chat_url[0], "files": [str(f) for f in images]}, ensure_ascii=False))
+        else:
+            print(reply)
     except (PlaywrightError, BridgeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
-    for f in images:
+    for f in images if not as_json else ():
         print(f"saved: {f}")

@@ -6,6 +6,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
+    "mcp>=2.4.1",
     "playwright>=1.62.0",
     "pyautogui>=0.9.54",
     "pygetwindow>=0.0.9",
@@ -15,3 +16,11 @@ dependencies = [
 [tool.uv]
 package = false
 environments = ["sys_platform == 'win32'"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
