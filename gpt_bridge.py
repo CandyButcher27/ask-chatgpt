@@ -2,6 +2,7 @@ import json
 import msvcrt
 import os
 import re
+import runpy
 import socket
 import subprocess
 import sys
@@ -16,18 +17,20 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).parent
+# A checkout keeps its login and state next to the code. An installed package cannot: uvx replaces its folder.
+DATA = HERE if (HERE / "pyproject.toml").exists() else Path.home() / "AppData/Local/ask-chatgpt"
 CDP_PORT = 9222
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
-PROFILE = HERE / "chrome-cdp-profile"
+PROFILE = DATA / "chrome-cdp-profile"
 CHROME_PATHS = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 )
 # Chrome exits when its last tab closes, so this tab stays open between runs.
 KEEP_ALIVE = "data:text/html,<title>GPT%20bridge</title><h2>GPT%20bridge:%20keep%20this%20tab%20open</h2>"
-DOWNLOADS = HERE / "downloads"
-LOCKS = HERE / "locks"
-PINS = HERE / "pins"
+DOWNLOADS = DATA / "downloads"
+LOCKS = DATA / "locks"
+PINS = DATA / "pins"
 SETTLE_ROUNDS = 3
 SETTLE_INTERVAL = 1.5
 REPLY_TIMEOUT = 600
@@ -48,7 +51,7 @@ PROVIDERS = {
     "gpt": {
         "new_chat": "https://chatgpt.com/",
         "chat_marker": "/c/",
-        "target_file": HERE / "target.txt",
+        "target_file": DATA / "target.txt",
         "composer": '#prompt-textarea, div.ProseMirror[contenteditable="true"]',
         "send": '[data-testid="send-button"], button[aria-label="Send"]',
         "stop": '[data-testid="stop-button"], button[aria-label^="Stop"]',
@@ -66,7 +69,7 @@ PROVIDERS = {
     "gemini": {
         "new_chat": "https://gemini.google.com/app",
         "chat_marker": "/app/",
-        "target_file": HERE / "target_gemini.txt",
+        "target_file": DATA / "target_gemini.txt",
         "composer": "rich-textarea .ql-editor",
         "send": 'button[aria-label="Send message"]',
         "stop": 'button[aria-label="Stop response"]',
@@ -128,8 +131,10 @@ COPY_JS = """async cfg => {
 }"""
 
 
-USAGE = """usage: gpt_bridge.py [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
-       gpt_bridge.py --read [--target <url|chatid>]"""
+USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
+       ask-chatgpt --read [--target <url|chatid>]
+       ask-chatgpt --login    sign in to ChatGPT once
+       ask-chatgpt --mcp      run the MCP server on stdio"""
 
 
 class BridgeError(RuntimeError):
@@ -141,7 +146,7 @@ class ChatMissing(BridgeError):
 
 
 def try_lock(name):
-    LOCKS.mkdir(exist_ok=True)
+    LOCKS.mkdir(parents=True, exist_ok=True)
     f = open(LOCKS / f"{name}.lock", "a+b")
     f.seek(0)
     try:
@@ -226,7 +231,7 @@ def ensure_chrome():
         return False
     chrome = next((c for c in CHROME_PATHS if Path(c).exists()), None)
     if chrome is None:
-        raise BridgeError("Chrome not found; start it with start-chrome-cdp.bat")
+        raise BridgeError("Chrome not found; install Google Chrome")
     subprocess.Popen(
         [
             chrome,
@@ -643,6 +648,12 @@ def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4
         return wait_reply(tab, PROVIDERS["gpt"], baseline, 5, on_chat), len(opened)
 
 
+def login():
+    ensure_chrome()
+    cdp("/json/new?" + urllib.parse.quote(PROVIDERS["gpt"]["new_chat"]), "PUT")
+    print("Sign in to ChatGPT in the Chrome window that opened. The login is kept for later runs.")
+
+
 def selftest():
     done = [("n", "new", False)] * 3
     assert check_wait_reply([("n", "ne", True), *done]) == ("new", 0)
@@ -681,7 +692,7 @@ def selftest():
     print("ok")
 
 
-if __name__ == "__main__":
+def main():
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if getattr(stream, "reconfigure", None):
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -692,6 +703,15 @@ if __name__ == "__main__":
         sys.exit(0)
     if args in (["--help"], ["-h"]):
         print(USAGE)
+        sys.exit(0)
+    if args == ["--mcp"]:
+        runpy.run_path(str(HERE / "mcp_server.py"), run_name="__main__")
+        sys.exit(0)
+    if args == ["--login"]:
+        try:
+            login()
+        except (BridgeError, OSError) as e:
+            sys.exit(f"error: {e}")
         sys.exit(0)
 
     provider = "gpt"
@@ -747,3 +767,7 @@ if __name__ == "__main__":
         sys.exit(1)
     for f in images if not as_json else ():
         print(f"saved: {f}")
+
+
+if __name__ == "__main__":
+    main()

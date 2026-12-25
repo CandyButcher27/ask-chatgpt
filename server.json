@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.CandyButcher27/ask-chatgpt",
+  "title": "Ask ChatGPT",
+  "description": "Ask ChatGPT through your own signed-in Chrome. No API key. Windows only.",
+  "repository": {
+    "url": "https://github.com/CandyButcher27/ask-chatgpt",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "ask-chatgpt",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--mcp"
+        }
+      ]
+    }
+  ]
+}

@@ -10,3 +10,4 @@ target.txt
 target_gemini.txt
 .env
 .ruff_cache/
+dist/
