@@ -1,0 +1,19 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install uv
+      - run: uv sync --locked
+      - run: uv run gpt_bridge.py --selftest
+      - run: uv run stop_hook.py --status

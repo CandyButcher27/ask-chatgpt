@@ -128,6 +128,10 @@ COPY_JS = """async cfg => {
 }"""
 
 
+USAGE = """usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>
+       gpt_bridge.py --read [--target <url|chatid>]"""
+
+
 class BridgeError(RuntimeError):
     pass
 
@@ -677,6 +681,9 @@ if __name__ == "__main__":
     if "--selftest" in args:
         selftest()
         sys.exit(0)
+    if args in (["--help"], ["-h"]):
+        print(USAGE)
+        sys.exit(0)
 
     provider = "gpt"
     if "--gemini" in args:
@@ -709,7 +716,7 @@ if __name__ == "__main__":
 
     prompt = "" if read else " ".join(args).strip() or sys.stdin.read().strip()
     if not prompt and not read:
-        print("usage: gpt_bridge.py [--gemini] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] <text>\n       gpt_bridge.py --read [--target <url|chatid>]")
+        print(USAGE)
         sys.exit(1)
     images = []
     try:

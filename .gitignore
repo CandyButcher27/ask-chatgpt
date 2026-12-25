@@ -8,7 +8,5 @@ last_reply.txt
 enabled.flag
 target.txt
 target_gemini.txt
-mimi/
-CLAUDE.md
-AGENTS.md
 .env
+.ruff_cache/
