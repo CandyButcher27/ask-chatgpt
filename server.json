@@ -4,7 +4,7 @@
   "title": "Ask ChatGPT",
   "description": "Ask ChatGPT through your own signed-in Chrome. No API key. Windows only.",
   "repository": {
-    "url": "https://github.com/CandyButcher27/ask-gpt",
+    "url": "https://github.com/CandyButcher27/ask-chatgpt",
     "source": "github"
   },
   "version": "0.1.0",

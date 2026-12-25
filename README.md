@@ -4,12 +4,12 @@
 
 **Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome. No API key.**
 
-[![CI](https://github.com/CandyButcher27/ask-gpt/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/ask-gpt/actions/workflows/ci.yml)
+[![CI](https://github.com/CandyButcher27/ask-chatgpt/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/ask-chatgpt/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078D4)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/CandyButcher27/ask-gpt/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/CandyButcher27/ask-chatgpt/blob/main/LICENSE)
 
-![A file is sent to ChatGPT from the terminal, then a follow-up question continues the same chat](https://raw.githubusercontent.com/CandyButcher27/ask-gpt/main/assets/demo.gif)
+![A file is sent to ChatGPT from the terminal, then a follow-up question continues the same chat](https://raw.githubusercontent.com/CandyButcher27/ask-chatgpt/main/assets/demo.gif)
 
 <sub>Real replies, replayed. The waits (104 s with a cold Chrome start, then 66 s) are shortened and the output is lightly trimmed.</sub>
 
@@ -51,13 +51,13 @@ After that, Chrome is started for you when it is not running. The login and save
 You need this for the `gpt.ps1` wrapper and the Claude Code hook. A checkout keeps its own login and chats in its folder.
 
 ```powershell
-git clone https://github.com/CandyButcher27/ask-gpt.git
-cd ask-gpt
+git clone https://github.com/CandyButcher27/ask-chatgpt.git
+cd ask-chatgpt
 uv sync
 .\gpt.ps1 -Chrome    # sign in once
 ```
 
-To run the latest commit without cloning: `uvx --from git+https://github.com/CandyButcher27/ask-gpt ask-chatgpt --login`.
+To run the latest commit without cloning: `uvx --from git+https://github.com/CandyButcher27/ask-chatgpt ask-chatgpt --login`.
 
 </details>
 
@@ -136,7 +136,7 @@ The server reports progress every 15 seconds while it waits. `files` takes absol
 
 To send Claude's replies to ChatGPT automatically, use the Stop hook. It needs an install from source:
 
-1. Copy the `hooks` block from [`hook-snippet.json`](https://github.com/CandyButcher27/ask-gpt/blob/main/hook-snippet.json) into `~/.claude/settings.json` and fix the two paths.
+1. Copy the `hooks` block from [`hook-snippet.json`](https://github.com/CandyButcher27/ask-chatgpt/blob/main/hook-snippet.json) into `~/.claude/settings.json` and fix the two paths.
 2. Turn the relay on with `.\gpt.ps1 -On`, and off with `.\gpt.ps1 -Off`. It is off by default.
 
 While it is on, each Claude reply of 40 characters or more goes to ChatGPT, and the answer is pasted into the window that was active. Set `GPT_BRIDGE_AUTOCONTINUE=1` to hand the answer straight back to Claude instead.
@@ -189,4 +189,4 @@ File upload, Markdown replies, and `--read` were inspired by [steipete/oracle](h
 
 ## License
 
-[MIT](https://github.com/CandyButcher27/ask-gpt/blob/main/LICENSE)
+[MIT](https://github.com/CandyButcher27/ask-chatgpt/blob/main/LICENSE)

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"C:\\path\\to\\ask-gpt\\.venv\\Scripts\\python.exe\" \"C:\\path\\to\\ask-gpt\\stop_hook.py\"",
+            "command": "\"C:\\path\\to\\ask-chatgpt\\.venv\\Scripts\\python.exe\" \"C:\\path\\to\\ask-chatgpt\\stop_hook.py\"",
             "timeout": 330,
             "statusMessage": "Relaying to ChatGPT..."
           }

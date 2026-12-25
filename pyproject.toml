@@ -19,8 +19,8 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/CandyButcher27/ask-gpt"
-Issues = "https://github.com/CandyButcher27/ask-gpt/issues"
+Repository = "https://github.com/CandyButcher27/ask-chatgpt"
+Issues = "https://github.com/CandyButcher27/ask-chatgpt/issues"
 
 [project.scripts]
 ask-chatgpt = "ask_chatgpt.gpt_bridge:main"
