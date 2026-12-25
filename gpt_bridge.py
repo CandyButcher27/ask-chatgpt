@@ -237,6 +237,9 @@ def ensure_chrome():
             chrome,
             f"--remote-debugging-port={CDP_PORT}",
             f"--user-data-dir={PROFILE}",
+            # A new profile otherwise opens on Chrome's own sign-in page, which ChatGPT does not need.
+            "--no-first-run",
+            "--no-default-browser-check",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
