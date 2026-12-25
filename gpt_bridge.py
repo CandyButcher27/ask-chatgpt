@@ -576,7 +576,10 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
         timeout = RESEARCH_TIMEOUT if tool and "research" in tool.lower() else TOOL_TIMEOUT if tool else REPLY_TIMEOUT
     url = normalize_target(target, provider) or pinned(provider) or cfg["new_chat"]
     if read and not is_chat(url, cfg):
-        raise BridgeError("--read needs a chat: pass --target <url|chatid>")
+        raise BridgeError("no chat to read yet: pass --target <url|chatid>")
+    if url == cfg["new_chat"]:
+        # If this run is cut off, --read must find no chat rather than the previous one's reply.
+        pin_file(provider).unlink(missing_ok=True)
     chat = wait_lock("chat-" + re.sub(r"\W+", "-", url.split("?")[0])[-80:], timeout) if is_chat(url, cfg) else None
     tab = None
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
