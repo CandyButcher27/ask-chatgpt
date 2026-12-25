@@ -16,4 +16,5 @@ jobs:
       - run: pip install uv
       - run: uv sync --locked
       - run: uv run gpt_bridge.py --selftest
+      - run: uv run pytest -q
       - run: uv run stop_hook.py --status
