@@ -1,0 +1,30 @@
+{
+  "name": "ask-chatgpt-cli",
+  "version": "0.1.1",
+  "description": "Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome. Needs uv.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ask-chatgpt": "npx.mjs"
+  },
+  "files": [
+    "npx.mjs"
+  ],
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "chatgpt",
+    "claude-code",
+    "mcp",
+    "mcp-server",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CandyButcher27/ask-chatgpt.git"
+  }
+}
