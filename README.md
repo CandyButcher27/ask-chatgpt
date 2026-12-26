@@ -5,6 +5,8 @@
 **Ask ChatGPT from your terminal, Claude Code, or any MCP client, through your own signed-in Chrome. No API key.**
 
 [![CI](https://github.com/CandyButcher27/ask-chatgpt/actions/workflows/ci.yml/badge.svg)](https://github.com/CandyButcher27/ask-chatgpt/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/ask-chatgpt-cli)](https://www.npmjs.com/package/ask-chatgpt-cli)
+[![PyPI](https://img.shields.io/pypi/v/ask-chatgpt)](https://pypi.org/project/ask-chatgpt/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078D4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/CandyButcher27/ask-chatgpt/blob/main/LICENSE)
@@ -28,7 +30,14 @@ ask-chatgpt types your prompt into the ChatGPT web app, waits for the finished r
 
 ## Install
 
-You need Windows, Google Chrome, a ChatGPT account, and [uv](https://docs.astral.sh/uv/getting-started/installation/). The package is called `ask-chatgpt`.
+You need Windows, Google Chrome, a ChatGPT account, and [uv](https://docs.astral.sh/uv/getting-started/installation/). The package is on PyPI and npm. Both run the same program and share one login, so use whichever you prefer:
+
+| | Run without installing | Install the `ask-chatgpt` command |
+| --- | --- | --- |
+| npm | `npx ask-chatgpt-cli` | `npm install -g ask-chatgpt-cli` |
+| PyPI | `uvx ask-chatgpt` | `uv tool install ask-chatgpt` |
+
+The npm package starts the PyPI one through uv, so it needs uv too. The examples below use `uvx ask-chatgpt`; with npm, write `npx ask-chatgpt-cli` instead.
 
 Sign in once. This opens Chrome with its own profile:
 
@@ -47,7 +56,7 @@ uvx ask-chatgpt --new "Give me three edge cases for a date parser"
 
 After that, Chrome is started for you when it is not running. The login and saved chats are kept in `%LOCALAPPDATA%\ask-chatgpt`.
 
-To update, run `uvx ask-chatgpt@latest --help` once. Your login is kept.
+To update, run `uvx ask-chatgpt@latest --help` or `npx ask-chatgpt-cli@latest --help` once. Your login is kept.
 
 <details>
 <summary>Install from source</summary>
@@ -67,7 +76,7 @@ To run the latest commit without cloning: `uvx --from git+https://github.com/Can
 
 ## Quick start
 
-Install the command to skip typing `uvx`: `uv tool install ask-chatgpt`.
+These use the installed `ask-chatgpt` command. Without it, put `uvx` in front.
 
 ```powershell
 # New chat
@@ -113,6 +122,8 @@ Sign in first with `uvx ask-chatgpt --login`. Then add the server to Claude Code
 ```powershell
 claude mcp add --scope user chatgpt -- uvx ask-chatgpt --mcp
 ```
+
+With npm, the server command is `npx -y ask-chatgpt-cli --mcp`.
 
 For Codex, add this to `~/.codex/config.toml`. Codex stops tool calls after 60 seconds by default, which is too short here:
 

@@ -20,9 +20,9 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
-      - name: Check that the tag, pyproject.toml and server.json agree
+      - name: Check that the tag, pyproject.toml, server.json and package.json agree
         run: |
-          for v in "$(uv version --short)" "$(jq -r .version server.json)" "$(jq -r '.packages[0].version' server.json)"; do
+          for v in "$(uv version --short)" "$(jq -r .version server.json)" "$(jq -r '.packages[0].version' server.json)" "$(jq -r .version package.json)"; do
             test "v${v%$'\r'}" = "$GITHUB_REF_NAME"
           done
       - run: uv sync --locked
@@ -50,6 +50,24 @@ jobs:
           name: dist
           path: dist/
       - run: uv publish
+
+  npm:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Wait until PyPI serves the release
+        run: curl -fsS --retry 20 --retry-delay 15 --retry-all-errors -o /dev/null "https://pypi.org/pypi/ask-chatgpt/${GITHUB_REF_NAME#v}/json"
+      - run: npm publish
 
   mcp-registry:
     needs: pypi
