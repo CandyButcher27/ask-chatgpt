@@ -49,6 +49,14 @@ After that, Chrome is started for you when it is not running. The login and save
 
 To update, run `uvx ask-chatgpt@latest --help` once. Your login is kept.
 
+Prefer npm? [`ask-chatgpt-cli`](https://www.npmjs.com/package/ask-chatgpt-cli) runs the same program and shares its login. It still needs uv:
+
+```powershell
+npx ask-chatgpt-cli --login
+claude mcp add --scope user chatgpt -- npx -y ask-chatgpt-cli --mcp
+npm install -g ask-chatgpt-cli    # optional, gives you the ask-chatgpt command
+```
+
 <details>
 <summary>Install from source</summary>
 
