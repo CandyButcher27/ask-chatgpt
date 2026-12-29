@@ -66,6 +66,7 @@ PROVIDERS = {
         "copy": 'button[aria-label="Copy"]',
         "user": 'button[aria-label="Copy message"]',
         "think": 'button[aria-pressed]:has-text("Think")',
+        "models": None,
         "login": 'button:visible:text-is("Log in")',
     },
     "gemini": {
@@ -81,10 +82,11 @@ PROVIDERS = {
         "text": "[data-model-response-turn-id]",
         "media_download": 'button[aria-label="Download full size image"], button[aria-label="Download video"], button[aria-label="Download track"]',
         "tools_button": 'button[aria-label="Upload & tools"]',
-        "file_input": None,
+        "file_input": 'input[type="file"][multiple]',
         "copy": 'button[aria-label="Copy response"]',
         "user": None,
         "think": None,
+        "models": '[data-test-id="bard-mode-menu-button"]',
         "login": None,
     },
 }
@@ -440,21 +442,14 @@ def pick_tool(page, cfg, tool):
 
 
 def attach(page, cfg, files):
-    if cfg["file_input"]:
-        chips = page.locator('button[aria-label^="Remove "]')
-        page.locator(cfg["file_input"]).first.set_input_files([str(f) for f in files])
-        deadline = time.time() + UPLOAD_TIMEOUT
-        while chips.count() < len(files) or page.locator('[aria-label^="Uploading"]').count():
-            if time.time() > deadline:
-                problem = snapshot(page, cfg)["problem"]
-                raise BridgeError(f"upload not finished in {UPLOAD_TIMEOUT}s" + (f": {problem}" if problem else ""))
-            page.wait_for_timeout(500)
-        return
-    page.locator(cfg["tools_button"]).click()
-    with page.expect_file_chooser(timeout=15000) as fc:
-        page.locator(".cdk-overlay-container button", has_text="Upload files").first.click()
-    fc.value.set_files([str(f) for f in files])
-    page.wait_for_timeout(3000)
+    chips = page.locator('button[aria-label^="Remove "]')
+    page.locator(cfg["file_input"]).first.set_input_files([str(f) for f in files])
+    deadline = time.time() + UPLOAD_TIMEOUT
+    while chips.count() < len(files) or page.locator('[aria-label^="Uploading"]').count():
+        if time.time() > deadline:
+            problem = snapshot(page, cfg)["problem"]
+            raise BridgeError(f"upload not finished in {UPLOAD_TIMEOUT}s" + (f": {problem}" if problem else ""))
+        page.wait_for_timeout(500)
 
 
 def attach_drive(page, cfg, names):
@@ -516,7 +511,40 @@ def turn_on_thinking(page, cfg):
         page.locator(cfg["think"] + '[aria-pressed="true"]').first.wait_for(timeout=10000)
 
 
+def pick_strongest_model(page, cfg):
+    # Gemini lists models and thinking levels from weakest to strongest. Models the account cannot
+    # use are not radio items, so the last radio item is the strongest one available.
+    menus = page.locator('[role="menu"]:visible')
+    models = page.locator('[role="menuitemradio"][data-test-id^="bard-mode-option-"]')
+    levels = page.locator('[role="menu"][data-nested] [role="menuitemradio"]')
+    # Each choice closes the menu, so reopen it until both are seen to be set.
+    # Script clicks, because the submenu moves and closes under a real mouse pointer.
+    for _ in range(4):
+        page.locator(cfg["models"]).first.click(timeout=15000)
+        models.first.wait_for(timeout=10000)
+        choice = models.last
+        if choice.get_attribute("aria-checked") == "true":
+            submenu = page.locator('[role="menu"] [role="menuitem"][aria-haspopup="menu"]')
+            if submenu.count():
+                submenu.last.evaluate("item => item.click()")
+                levels.first.wait_for(timeout=10000)
+                choice = levels.last
+        chosen = choice.get_attribute("aria-checked") == "true"
+        if not chosen:
+            choice.evaluate("item => item.click()")
+        for _ in range(5):
+            page.wait_for_timeout(400)
+            if not menus.count():
+                break
+            page.keyboard.press("Escape")
+        if chosen:
+            return
+    raise BridgeError("could not select Gemini's strongest model")
+
+
 def prepare(page, cfg, text, files, tool, drive, think):
+    if cfg["models"]:
+        pick_strongest_model(page, cfg)
     if think:
         turn_on_thinking(page, cfg)
     if tool:
