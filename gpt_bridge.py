@@ -72,17 +72,17 @@ PROVIDERS = {
         "new_chat": "https://gemini.google.com/app",
         "chat_marker": "/app/",
         "target_file": DATA / "target_gemini.txt",
-        "composer": "rich-textarea .ql-editor",
+        "composer": '[data-test-id="prompt-input"]',
         "send": 'button[aria-label="Send message"]',
         "stop": 'button[aria-label="Stop response"]',
-        "done": "message-actions",
+        "done": '[data-turn-status="settled"] [data-model-response-turn-id]',
         "confirm": "Start research",
-        "assistant": "model-response",
-        "text": "message-content",
+        "assistant": 'section[data-test-id="model-response"]',
+        "text": "[data-model-response-turn-id]",
         "media_download": 'button[aria-label="Download full size image"], button[aria-label="Download video"], button[aria-label="Download track"]',
         "tools_button": 'button[aria-label="Upload & tools"]',
         "file_input": None,
-        "copy": None,
+        "copy": 'button[aria-label="Copy response"]',
         "user": None,
         "think": None,
         "login": None,
@@ -106,7 +106,7 @@ SNAPSHOT_JS = """cfg => {
     let text = body ? body.innerText.trim() : "";
     if (media) text = `${text}\\n[${media} file(s)]`.trim();
     return {
-        id: last.dataset.dilMessageId || last.dataset.messageId || String(turns.length),
+        id: last.dataset.dilMessageId || last.dataset.messageId || body?.dataset.modelResponseTurnId || String(turns.length),
         text,
         busy: unanswered || (cfg.done ? !last.querySelector(cfg.done) : !!document.querySelector(cfg.stop)),
         problem,
@@ -117,7 +117,8 @@ SNAPSHOT_JS = """cfg => {
 # without touching the real clipboard.
 COPY_JS = """async cfg => {
     const last = [...document.querySelectorAll(cfg.assistant)].pop();
-    const button = [...document.querySelectorAll(cfg.copy)]
+    // Gemini keeps the button inside the reply; in ChatGPT the ones inside belong to code blocks.
+    const button = (cfg.text && last.querySelector(cfg.copy)) || [...document.querySelectorAll(cfg.copy)]
         .find(b => !last.contains(b) && last.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     if (!button) return "";
     let copied = "";
@@ -373,7 +374,7 @@ def as_markdown(page, cfg, text):
     if not cfg["copy"]:
         return text
     try:
-        return page.evaluate(COPY_JS, {k: cfg[k] for k in ("assistant", "copy")}) or text
+        return page.evaluate(COPY_JS, {k: cfg[k] for k in ("assistant", "copy", "text")}) or text
     except PlaywrightError:
         return text
 
