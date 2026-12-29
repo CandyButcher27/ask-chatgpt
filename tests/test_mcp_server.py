@@ -58,6 +58,20 @@ def test_arguments_reach_the_bridge(call):
     assert {c[2] for c in calls} == {mcp_server.SESSION_ID}
 
 
+def test_gemini_tools_use_gemini(call):
+    call("ask_gemini", prompt="hi", files=["C:\\a.txt"], new_chat=True)
+    call("read_gemini", chat="https://gemini.google.com/app/4c4b")
+    assert [c[0] for c in call.calls()] == [
+        ["--json", "--file", "C:\\a.txt", "--new", "--gemini"],
+        ["--json", "--read", "--gemini", "--target", "https://gemini.google.com/app/4c4b"],
+    ]
+
+
+def test_gemini_refuses_other_sites(call):
+    assert call("ask_gemini", prompt="x", chat="https://chatgpt.com/c/1").is_error
+    assert not (call.dir / "calls").exists()
+
+
 def test_bridge_error_becomes_tool_error(call):
     result = call("ask_chatgpt", prompt="fail")
     assert result.is_error

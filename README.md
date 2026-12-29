@@ -19,7 +19,7 @@ ask-chatgpt types your prompt into the ChatGPT web app, waits for the finished r
 
 ## Features
 
-- **MCP server.** Agents get `ask_chatgpt` and `read_chatgpt` as tools.
+- **MCP server.** Agents get `ask_chatgpt` and `read_chatgpt` as tools, and `ask_gemini` and `read_gemini` for Google Gemini.
 - **Follow-ups work.** The last chat is remembered, one per Claude Code session, so the next prompt continues it.
 - **File uploads.** Attach one or more files with `--file`.
 - **Markdown replies.** Code blocks and lists survive, and your clipboard is not touched.
@@ -148,6 +148,10 @@ For clients that use a JSON file, such as Claude Desktop or Cursor:
 | --- | --- | --- |
 | `ask_chatgpt` | `prompt`, `files`, `new_chat`, `chat`, `think` | Sends a prompt and returns the reply and the chat URL. Continues the session's last chat unless told otherwise. |
 | `read_chatgpt` | `chat` | Returns the last reply without sending anything. Use it when a call timed out. |
+| `ask_gemini` | `prompt`, `files`, `new_chat`, `chat` | The same for Gemini. Always picks the strongest model your account offers, at the highest thinking level. |
+| `read_gemini` | `chat` | The same as `read_chatgpt`, for Gemini. |
+
+The Gemini tools are newer than release 0.1.1. They need a Google sign-in at gemini.google.com in the bridge's Chrome window.
 
 The server reports progress every 15 seconds while it waits. `files` takes absolute paths, and an agent that can call the tool can upload any file you can read, so review calls before you approve them.
 
@@ -180,7 +184,7 @@ flowchart LR
 
 ## Limits
 
-- **Gemini works for text only.** `--gemini` sends a prompt, continues a chat and reads replies (newer than release 0.1.1). `--file`, `--tool` and `--drive` do not work with it, because Google replaced the Gemini web app in December 2026 and those selectors are not ported yet.
+- **Gemini covers prompts and files only.** `--gemini` sends a prompt with files, continues a chat and reads replies (newer than release 0.1.1). `--tool` and `--drive` do not work, because Google replaced the Gemini web app in December 2026 and those selectors are not ported yet.
 - **Windows only.** File locks and window handling use Windows APIs.
 - **It depends on the ChatGPT page.** A redesign can break it until the selectors in `PROVIDERS` are updated.
 
