@@ -180,7 +180,7 @@ flowchart LR
 
 ## Limits
 
-- **Gemini is currently broken.** The code has a `--gemini` mode with `--tool` and `--drive`, but Google replaced the Gemini web app in December 2026 and the selectors no longer match.
+- **Gemini works for text only.** `--gemini` sends a prompt, continues a chat and reads replies (newer than release 0.1.1). `--file`, `--tool` and `--drive` do not work with it, because Google replaced the Gemini web app in December 2026 and those selectors are not ported yet.
 - **Windows only.** File locks and window handling use Windows APIs.
 - **It depends on the ChatGPT page.** A redesign can break it until the selectors in `PROVIDERS` are updated.
 
