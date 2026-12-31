@@ -44,9 +44,20 @@ PROBE_TIMEOUT = 20
 QUEUE_TIMEOUT = 300
 UPLOAD_TIMEOUT = 180
 ATTEMPTS = 3
+# With little free memory, connections to the local Chrome time out for a minute or so.
+# Quick retries all fall into the same bad spell, so each wait is longer than the one before.
+OPEN_WAITS = (5, 15, 30, 60)
 # ChatGPT shows this button inside a reply it has not managed to render yet.
 RENDER_STALLED = "Reload response"
 STALLED_ROUNDS = 15
+# Gemini often answers with one of these sentences, or with nothing at all, and the same prompt then works.
+FAILED_REPLY = re.compile(
+    r"(sorry, )?(i'm having a hard time fulfilling|i (seem to be encountering|encountered|am encountering) an error|something went wrong)", re.I
+)
+SILENCE_TIMEOUT = 420
+# 3 of 9 long prompts failed on 2026-12-31, so three tries would still lose about one call in 27.
+SENDS = 5
+ASK_AGAIN_FOR = 1500
 
 PROVIDERS = {
     "gpt": {
@@ -81,7 +92,7 @@ PROVIDERS = {
         "assistant": 'section[data-test-id="model-response"]',
         "text": "[data-model-response-turn-id]",
         "media_download": 'button[aria-label="Download full size image"], button[aria-label="Download video"], button[aria-label="Download track"]',
-        "tools_button": 'button[aria-label="Upload & tools"]',
+        "tools_button": 'button[aria-label^="Open input menu"]',
         "file_input": 'input[type="file"][multiple]',
         "copy": 'button[aria-label="Copy response"]',
         "user": None,
@@ -137,7 +148,7 @@ COPY_JS = """async cfg => {
 }"""
 
 
-USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--drive <name|url>]... [--tool <name>] [--think] [--keep-open] <text>
+USAGE = """usage: ask-chatgpt [--gemini] [--json] [--new | --target <url|chatid>] [--file <path>]... [--tool <name>] [--think] [--keep-open] <text>
        ask-chatgpt --read [--target <url|chatid>]
        ask-chatgpt --login    sign in to ChatGPT once
        ask-chatgpt --mcp      run the MCP server on stdio"""
@@ -152,6 +163,14 @@ class ChatMissing(BridgeError):
 
 
 class SignedOut(BridgeError):
+    pass
+
+
+class NotOffered(BridgeError):
+    pass
+
+
+class ReplyFailed(BridgeError):
     pass
 
 
@@ -427,18 +446,19 @@ def write_prompt(page, cfg, text):
 
 def pick_tool(page, cfg, tool):
     if not cfg["tools_button"]:
-        raise RuntimeError("--tool is only supported for gemini")
-    page.locator(cfg["tools_button"]).click()
-    item = page.locator(".cdk-overlay-container button", has_text=tool).first
-    if not item.is_visible():
-        page.locator(".cdk-overlay-container button", has_text="More tools").first.click()
-        item.wait_for(state="visible", timeout=5000)
-    item.click()
+        raise NotOffered("--tool is only supported for gemini")
+    page.locator(cfg["tools_button"]).first.click()
+    items = page.locator('[role="menuitemcheckbox"]:visible')
+    items.first.wait_for(timeout=10000)
+    if not items.filter(has_text=tool).count():
+        page.locator('[role="menuitem"]:visible', has_text="More tools").first.click()
+        page.wait_for_timeout(1500)
+    if not items.filter(has_text=tool).count():
+        # Each label starts with its icon's name.
+        names = [" ".join(label.split()[1:]) for label in items.all_inner_texts()]
+        raise NotOffered(f"Gemini offers no tool {tool!r}, only: {', '.join(names)}")
+    items.filter(has_text=tool).first.click()
     page.wait_for_timeout(1500)
-    intro = page.locator(".cdk-overlay-container mat-dialog-container")
-    if intro.count():
-        intro.locator("button").last.click()
-        page.wait_for_timeout(800)
 
 
 def attach(page, cfg, files):
@@ -450,22 +470,6 @@ def attach(page, cfg, files):
             problem = snapshot(page, cfg)["problem"]
             raise BridgeError(f"upload not finished in {UPLOAD_TIMEOUT}s" + (f": {problem}" if problem else ""))
         page.wait_for_timeout(500)
-
-
-def attach_drive(page, cfg, names):
-    if not cfg["tools_button"]:
-        raise RuntimeError("--drive is only supported for gemini")
-    for name in names:
-        page.locator(cfg["tools_button"]).click()
-        page.get_by_text("Add from Drive").first.click()
-        picker = page.frame_locator('iframe[src*="docs.google.com/picker"]')
-        box = picker.get_by_placeholder("Search in Drive or paste URL")
-        box.fill(name)
-        box.press("Enter")
-        page.wait_for_timeout(4000)
-        picker.locator('[role="option"][data-target="doc"]').first.click(position={"x": 5, "y": 5})
-        picker.get_by_role("button", name=re.compile(r"^Insert")).click()
-        page.wait_for_timeout(3000)
 
 
 def keep(download, saved):
@@ -542,7 +546,7 @@ def pick_strongest_model(page, cfg):
     raise BridgeError("could not select Gemini's strongest model")
 
 
-def prepare(page, cfg, text, files, tool, drive, think):
+def prepare(page, cfg, text, files, tool, think):
     if cfg["models"]:
         pick_strongest_model(page, cfg)
     if think:
@@ -551,8 +555,6 @@ def prepare(page, cfg, text, files, tool, drive, think):
         pick_tool(page, cfg, tool)
     if files:
         attach(page, cfg, files)
-    if drive:
-        attach_drive(page, cfg, drive)
     write_prompt(page, cfg, text)
     page.wait_for_selector(cfg["send"], timeout=LOAD_TIMEOUT * 1000)
     return snapshot(page, cfg)["id"]
@@ -563,6 +565,7 @@ def wait_reply(tab, cfg, baseline, timeout, on_chat=lambda url: None):
     history = []
     url = tab.page.url
     recoveries = stalled = problems = 0
+    silent_until = time.time() + SILENCE_TIMEOUT if cfg["models"] else None
     while time.time() < deadline:
         time.sleep(SETTLE_INTERVAL)
         try:
@@ -587,8 +590,9 @@ def wait_reply(tab, cfg, baseline, timeout, on_chat=lambda url: None):
                 raise BridgeError(f"lost the tab after sending ({e.message.splitlines()[0]}); chat: {url}") from None
             print(f"tab lost after sending, reopening {url}", file=sys.stderr)
             tab.close()
-            tab.open(url)
+            time.sleep(OPEN_WAITS[recoveries - 1])
             try:
+                tab.open(url)
                 load(tab, cfg, url)
             except (PlaywrightError, BridgeError):
                 pass
@@ -598,7 +602,13 @@ def wait_reply(tab, cfg, baseline, timeout, on_chat=lambda url: None):
         fresh = now["text"] and not stalled and now["id"] != baseline and not now["busy"]
         history.append(now["text"] if fresh else None)
         if settled(history):
+            if cfg["models"] and len(now["text"]) < 300 and FAILED_REPLY.match(now["text"]):
+                raise ReplyFailed(f"{now['text']!r} instead of an answer; chat: {url}")
             return now["text"]
+        if now["text"] and now["id"] != baseline:
+            silent_until = None
+        if silent_until and time.time() > silent_until:
+            raise ReplyFailed(f"no word of a reply within {SILENCE_TIMEOUT}s; chat: {url}")
         problems = problems + 1 if now["problem"] and not fresh else 0
         if problems >= SETTLE_ROUNDS:
             raise BridgeError(f"site reported: {now['problem'][:300]}; chat: {url}")
@@ -616,7 +626,7 @@ def watchdog(seconds):
     return timer
 
 
-def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, drive=(), read=False, think=False, chat_url=None, keep_open=False):
+def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, images=None, read=False, think=False, chat_url=None, keep_open=False):
     cfg = PROVIDERS[provider]
     for f in files:
         if not Path(f).is_file():
@@ -633,27 +643,39 @@ def ask(text, timeout=None, target=None, provider="gpt", files=(), tool=None, im
     tab = None
     finished = False
     # Playwright calls on a renderer that freezes mid-call never return, so cap the whole run.
-    guard = watchdog(timeout + ATTEMPTS * (QUEUE_TIMEOUT + 3 * LOAD_TIMEOUT))
+    guard = watchdog(SENDS * (timeout + (len(OPEN_WAITS) + 1) * (QUEUE_TIMEOUT + 3 * LOAD_TIMEOUT)))
     try:
         with sync_playwright() as p:
             try:
-                for attempt in range(1, ATTEMPTS + 1):
+                started = time.monotonic()
+                for sends in range(1, SENDS + 1):
+                    for attempt in range(1, len(OPEN_WAITS) + 2):
+                        try:
+                            tab = Tab(p, url)
+                            load(tab, cfg, url)
+                            baseline = None if read else prepare(tab.page, cfg, text, files, tool, think)
+                            break
+                        except (PlaywrightError, BridgeError) as e:
+                            if tab:
+                                tab.close()
+                                tab = None
+                            if attempt > len(OPEN_WAITS) or isinstance(e, (ChatMissing, SignedOut, NotOffered)):
+                                raise
+                            print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
+                            time.sleep(OPEN_WAITS[attempt - 1])
+                    if not read:
+                        tab.page.locator(cfg["send"]).first.click(timeout=30000)
                     try:
-                        tab = Tab(p, url)
-                        load(tab, cfg, url)
-                        baseline = None if read else prepare(tab.page, cfg, text, files, tool, drive, think)
+                        # Pinned while waiting, so --read finds the right chat after a timeout or a kill.
+                        reply = wait_reply(tab, cfg, baseline, timeout, lambda url: url == pinned(provider) or pin(url, provider))
                         break
-                    except (PlaywrightError, BridgeError) as e:
-                        if tab:
-                            tab.close()
-                            tab = None
-                        if attempt == ATTEMPTS or isinstance(e, (ChatMissing, SignedOut)):
+                    except ReplyFailed as e:
+                        # Asking twice is safe here: the site gave up on this prompt.
+                        if read or sends == SENDS or time.monotonic() - started > ASK_AGAIN_FOR:
                             raise
-                        print(f"attempt {attempt} failed before sending: {str(e).splitlines()[0]}", file=sys.stderr)
-                if not read:
-                    tab.page.locator(cfg["send"]).first.click(timeout=30000)
-                # Pinned while waiting, so --read finds the right chat after a timeout or a kill.
-                reply = wait_reply(tab, cfg, baseline, timeout, lambda url: url == pinned(provider) or pin(url, provider))
+                        print(f"{provider} failed, asking again ({sends + 1} of {SENDS}): {e}", file=sys.stderr)
+                        tab.close()
+                        tab = None
                 reply = as_markdown(tab.page, cfg, reply)
                 pin(tab.page.url, provider)
                 if chat_url is not None:
@@ -689,7 +711,7 @@ def check_wait_reply(rounds, baseline=None, url="https://chatgpt.com/c/6a91-c1c4
         return dict(zip(("id", "text", "busy", "problem"), (*item, None)))
 
     with patch.multiple(
-        sys.modules[__name__], snapshot=fake_snapshot, responds=lambda t: True, load=lambda *a: None, SETTLE_INTERVAL=0
+        sys.modules[__name__], snapshot=fake_snapshot, responds=lambda t: True, load=lambda *a: None, SETTLE_INTERVAL=0, OPEN_WAITS=(0,) * 4
     ):
         return wait_reply(tab, PROVIDERS["gpt"], baseline, 5, on_chat), len(opened)
 
@@ -774,7 +796,8 @@ def main():
         return values
 
     files = [Path(f).resolve() for f in take("--file")]
-    drive = take("--drive")
+    if take("--drive"):
+        sys.exit("error: --drive does not work since Google replaced the Gemini page; download the file and pass --file")
     tool = (take("--tool") or [None])[0]
     target = (take("--target") or [None])[0]
     if "--new" in args:
@@ -806,7 +829,7 @@ def main():
     try:
         reply = ask(
             prompt, target=target, provider=provider, files=files, tool=tool,
-            images=images, drive=drive, read=read, think=think, chat_url=chat_url, keep_open=keep_open,
+            images=images, read=read, think=think, chat_url=chat_url, keep_open=keep_open,
         )
         if as_json:
             print(json.dumps({"reply": reply, "chat": chat_url[0], "files": [str(f) for f in images]}, ensure_ascii=False))
