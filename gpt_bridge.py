@@ -451,13 +451,14 @@ def pick_tool(page, cfg, tool):
     items = page.locator('[role="menuitemcheckbox"]:visible')
     items.first.wait_for(timeout=10000)
     if not items.filter(has_text=tool).count():
-        page.locator('[role="menuitem"]:visible', has_text="More tools").first.click()
+        # Script clicks, because the submenu closes under a real mouse pointer.
+        page.locator('[role="menuitem"]:visible', has_text="More tools").first.evaluate("item => item.click()")
         page.wait_for_timeout(1500)
     if not items.filter(has_text=tool).count():
         # Each label starts with its icon's name.
         names = [" ".join(label.split()[1:]) for label in items.all_inner_texts()]
         raise NotOffered(f"Gemini offers no tool {tool!r}, only: {', '.join(names)}")
-    items.filter(has_text=tool).first.click()
+    items.filter(has_text=tool).first.evaluate("item => item.click()")
     page.wait_for_timeout(1500)
 
 
