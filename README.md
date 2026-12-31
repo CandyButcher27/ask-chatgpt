@@ -184,7 +184,7 @@ flowchart LR
 
 ## Limits
 
-- **Gemini covers prompts and files only.** `--gemini` sends a prompt with files, continues a chat and reads replies (newer than release 0.1.1). `--tool` and `--drive` do not work, because Google replaced the Gemini web app in December 2026 and those selectors are not ported yet.
+- **Gemini covers prompts and files only.** `--gemini` sends a prompt with files, continues a chat and reads replies (newer than release 0.1.1). When Gemini answers with an error sentence or with nothing for 7 minutes, the bridge asks again, up to 5 tries, so a call can take over 20 minutes. `--tool` picks a tool from Gemini's input menu; saving what it makes is not ported to Google's new page yet. `--drive` was removed: download the file and use `--file`.
 - **Windows only.** File locks and window handling use Windows APIs.
 - **It depends on the ChatGPT page.** A redesign can break it until the selectors in `PROVIDERS` are updated.
 
