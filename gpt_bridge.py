@@ -216,7 +216,7 @@ def normalize_target(value, provider="gpt"):
 
 
 def pin_file(provider):
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
     if session:
         return PINS / f"{provider}-{session}.txt"
     return PROVIDERS[provider]["target_file"]

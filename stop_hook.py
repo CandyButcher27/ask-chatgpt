@@ -31,6 +31,16 @@ def last_assistant_text(transcript_path):
     return text
 
 
+def final_text(payload):
+    # Codex and current Claude Code send the message itself; a Codex transcript has another format.
+    if payload.get("last_assistant_message"):
+        return payload["last_assistant_message"].strip()
+    transcript = payload.get("transcript_path")
+    if not transcript or not os.path.exists(transcript):
+        return ""
+    return last_assistant_text(transcript)
+
+
 def newest_transcript(cwd):
     slug = str(Path(cwd).resolve()).replace(":", "-").replace("\\", "-")
     proj = Path.home() / ".claude" / "projects" / slug
@@ -78,11 +88,7 @@ def main():
     if not FLAG.exists():
         return
 
-    transcript = payload.get("transcript_path")
-    if not transcript or not os.path.exists(transcript):
-        return
-
-    text = last_assistant_text(transcript)
+    text = final_text(payload)
     if len(text) < MIN_CHARS:
         return
 
